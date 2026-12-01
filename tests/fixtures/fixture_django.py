@@ -2,7 +2,6 @@
 
 import pytest
 from django.core.management import call_command
-from django.test import RequestFactory
 
 from opds_catalog import opdsdb
 from opds_catalog.models import Book
@@ -29,20 +28,6 @@ def publish():
 
 
 @pytest.fixture
-def request_factory() -> RequestFactory:
-    """RequestFactory.
-
-    Экземпляр ``RequestFactory`` из Django. Удобен для создания тестовых запросов без
-    полного WSGI‑стэка.
-
-    :scope: function
-    :returns: RequestFactory
-    :rtype: django.test.RequestFactory
-    """
-    return RequestFactory()
-
-
-@pytest.fixture
 def django_user(django_user_model):
     """Обычный пользователь django.
 
@@ -54,25 +39,6 @@ def django_user(django_user_model):
     """
     user = django_user_model.objects.create_user(username="test", password="secret")
     yield user
-
-
-@pytest.fixture
-def auth_client(client, django_user):
-    """Авторизованный пользователь django.
-
-    Клиент Django с принудительной авторизацией от имени ``django_user``.
-    Используется в тестах, требующих аутентифицированных запросов.
-
-    :scope: function
-    :param client: Django test client
-    :type client: django.test.Client
-    :param django_user: тестовый пользователь
-    :type django_user: django.contrib.auth.models.User
-    :returns: Django test client (авторизованный)
-    :rtype: django.test.Client
-    """
-    client.force_login(django_user)
-    yield client
 
 
 @pytest.fixture

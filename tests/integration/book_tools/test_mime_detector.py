@@ -102,13 +102,13 @@ def test_detect_suffix_based(filename, expected_mime) -> None:
         "badfile2.zip",
     ],
 )
-def test_no_false_positive(filename, test_rootlib) -> None:
-    """Заведомо битые/мусорные файлы НЕ определяются как поддерживаемый тип.
+def test_bad_files_detection(filename, test_rootlib) -> None:
+    """Что детектор говорит о битых файлах.
 
-    badfile.fb2/badfile.zip — не XML/не ZIP, не должны детектиться.
-    badfile2.fb2/badfile2.zip — XML с FictionBook root, но битый контент.
-    Детектор видит root-тег (FB2/FB2_ZIP) — корректно.
-    Исключение будет на этапе парсинга.
+    badfile.fb2 — не XML: не FB2 (octet-stream).
+    badfile.zip — текст с суффиксом .zip: тип по суффиксу (ZIP не проверяется).
+    badfile2.fb2/badfile2.zip — XML с корнем FictionBook, но битый контент:
+    детектор видит корневой тег (FB2/FB2_ZIP), ошибка будет при разборе.
     """
     path = os.path.join(test_rootlib, filename)
     with open(path, "rb") as f:

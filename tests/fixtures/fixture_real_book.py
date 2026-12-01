@@ -20,28 +20,6 @@ def simple_fb2() -> str:
 
 
 @pytest.fixture(scope="session")
-def zipped_fb2() -> str:
-    """Имя файла FB2 книги, сжатой ZIP.
-
-    :scope: session
-    :returns: строка с именем файла
-    :rtype: str
-    """
-    return "262001.zip"
-
-
-@pytest.fixture(scope="session")
-def bad_fb2() -> str:
-    """Имя файла с некорректной книгой в формате FB2.
-
-    :scope: session
-    :returns: строка с именем файла
-    :rtype: str
-    """
-    return "badfile.fb2"
-
-
-@pytest.fixture(scope="session")
 def epub_book() -> str:
     """Имя файла книги в формате epub.
 
@@ -61,17 +39,6 @@ def mobi_book() -> str:
     :rtype: str
     """
     return "robin_cook.mobi"
-
-
-@pytest.fixture(scope="session")
-def obsolete_fb2_zip() -> str:
-    """Имя файла ZIP архива, кодировка имен файлов в котором отличается от UTF-8.
-
-    :scope: session
-    :returns: строка с именем файла
-    :rtype: str
-    """
-    return "wrong_encoded.zip"
 
 
 @pytest.fixture(scope="session")
@@ -133,13 +100,13 @@ def book_from_fs(get_file_content, request) -> BytesIO:
     """Обобщенная фикстура для предоставления запрошенной книги из ФС.
 
     **Параметризуемая** фикстура. Принимает имя фикстуры (например, ``'simple_fb2'``,
-    ``'zipped_fb2'``) через ``indirect`` в ``@pytest.mark.parametrize``. Возвращает
+    ``'epub_book'``) через ``indirect`` в ``@pytest.mark.parametrize``. Возвращает
     ``BytesIO`` с содержимым запрошенного файла.
 
     Использование в тесте::
 
         @pytest.mark.parametrize(
-            "book_from_fs", ["simple_fb2", "zipped_fb2", ...], indirect=True
+            "book_from_fs", ["simple_fb2", "epub_book", ...], indirect=True
         )
         def test_something(book_from_fs): ...
 

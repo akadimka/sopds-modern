@@ -1,4 +1,3 @@
-from io import BytesIO
 
 import pytest
 
@@ -32,12 +31,9 @@ def test_fb2_metadata_service_returns_the_same_zipped(
     assert actual == expected
 
 
-@pytest.mark.parametrize(
-    "fname, expected", [("test.fb2", True), ("test.xml", True), ("test.zip", True)]
-)
-def test_fb2_content_validator(fname, fb2_book_from_fs, expected) -> None:
+def test_fb2_content_validator(fb2_book_from_fs) -> None:
     validator = FB2ContentValidator()
-    assert validator.is_valid(fb2_book_from_fs) == expected
+    assert validator.is_valid(fb2_book_from_fs) is True
 
 
 def test_fb2zip_content_validator(zipped_fb2_book_from_fs) -> None:

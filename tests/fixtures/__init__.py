@@ -12,7 +12,6 @@
 """
 
 from .fixture_book_tools import (
-    fb2_params,
     test_tag,
     virtual_fb2_book,
 )
@@ -48,7 +47,6 @@ from .fixture_real_book import (
     get_file_content,
     mobi_book,
     simple_fb2,
-    zipped_fb2,
     zipped_fb2_book_from_fs,
 )
 from .fixture_settings import fake_sopds_root_lib, test_rootlib

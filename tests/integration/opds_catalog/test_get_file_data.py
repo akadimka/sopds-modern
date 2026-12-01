@@ -58,7 +58,7 @@ class TestGetFileData:
         assert actual.getvalue() == expected.getvalue()
 
     def test_read_absent_book(self) -> None:
-        # Несуще��твующий обычный файл
+        # Несуществующий обычный файл
         book = Book(filename="263001.fb2", cat_type=0, path="data")
         actual = getFileData(book)
         assert actual is None

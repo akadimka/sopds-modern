@@ -9,7 +9,6 @@ from opds_catalog import opdsdb, settings
 from opds_catalog.sopds_config import sopds_cfg as config
 from tests.helpers import (
     opds_acquisition_links,
-    opds_acquisition_or_navigation_feed,
     opds_content_duplication,
     opds_dc_namespace,
     opds_image_bitmap,

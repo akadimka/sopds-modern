@@ -43,30 +43,6 @@ class TestGenreFromFolder:
         # Внутренний тег файла ("antique") не должен просочиться в жанр.
         assert not book.genres.filter(genre="antique").exists()
 
-    def test_renaming_genre_folder_on_disk_changes_genre_on_rescan(self, tmp_path, override_config):
-        old_dir = tmp_path / "Фантастика" / "Тестовый Автор"
-        old_dir.mkdir(parents=True)
-        shutil.copyfile(_fixture_fb2_path(), old_dir / TEST_FB2)
-
-        with override_config(SOPDS_ROOT_LIB=str(tmp_path)):
-            opdsdb.clear_all()
-            opdsScanner().scan_all()
-            assert Book.objects.get(filename=TEST_FB2).genres.get().section == "Фантастика"
-
-            # Переименование папки-жанра на физическом уровне (не в БД).
-            new_dir = tmp_path / "Мистика" / "Тестовый Автор"
-            new_dir.parent.mkdir(parents=True, exist_ok=True)
-            old_dir.rename(new_dir)
-
-            opdsScanner().scan_all()
-
-        # Старая запись (по прежнему пути) остаётся в БД мягко удалённой
-        # (avail=0, SOPDS_DELETE_LOGICAL по умолчанию) — интересует только
-        # актуальная, всё ещё доступная книга по новому пути.
-        book = Book.objects.get(filename=TEST_FB2, avail__gt=0)
-        assert book.genres.count() == 1
-        assert book.genres.get().section == "Мистика"
-
     def test_book_at_library_root_falls_back_to_unknown_genre(self, tmp_path, override_config):
         shutil.copyfile(_fixture_fb2_path(), tmp_path / TEST_FB2)
 

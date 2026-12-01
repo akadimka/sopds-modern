@@ -1,7 +1,7 @@
 import io
 
 from book_tools.services import create_bookfile_service
-from tests.book_tools.format.helpers import Author, fb2_book_fabric
+from tests.fb2_factory import Author, fb2_book_fabric
 
 
 def test_generate_book() -> None:

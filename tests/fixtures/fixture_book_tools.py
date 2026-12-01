@@ -6,7 +6,7 @@ from types import MappingProxyType
 import pytest
 
 from book_tools.format.fb2sax import fb2tag
-from tests.book_tools.format.helpers import Author, fb2_book_fabric
+from tests.fb2_factory import Author, fb2_book_fabric
 
 # ---------------------------------------------------------------------------
 # Конфигурация FB2-книги по умолчанию (immutable)
@@ -79,23 +79,6 @@ def test_tag() -> fb2tag:
 
 
 @pytest.fixture
-def fb2_params() -> MappingProxyType:
-    """Параметры для построения FB2 книги (immutable).
-
-    Возвращает ``MappingProxyType`` (неизменяемое dict-подобное представление)
-    со всеми полями по умолчанию: ``title``, ``authors``, ``genres``, ``lang``,
-    ``docdate``, ``annotation``, ``series_name``, ``series_no``, ``correct``.
-
-    Для создания книги с кастомными параметрами используйте ``build_fb2_book()``
-    напрямую или переопределите фикстуру в своём conftest.py.
-
-    :returns: MappingProxyType
-    :rtype: MappingProxyType
-    """
-    return _DEFAULT_FB2_PARAMS
-
-
-@pytest.fixture
 def virtual_fb2_book() -> BytesIO:
     """Формирует виртуальную книгу в формате FB2 как BytesIO.
 
@@ -109,15 +92,3 @@ def virtual_fb2_book() -> BytesIO:
     return build_fb2_book()
 
 
-@pytest.fixture
-def create_incorrect_book() -> BytesIO:
-    """Заведомо неверная книга.
-
-    Возвращает ``BytesIO(b"I'm not a fiction book")`` — заведомо неверную книгу.
-    Используется для проверки реакций на полностью некорректные входные данные.
-
-    :scope: function
-    :returns: BytesIO с некорректным содержимым
-    :rtype: BytesIO
-    """
-    return BytesIO(b"I'm not a fiction book")

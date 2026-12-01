@@ -5,7 +5,6 @@
 """
 
 import io
-import zipfile
 
 import pytest
 
@@ -54,19 +53,3 @@ def fb2_with_cover():
     return io.BytesIO(fb2_content.encode("utf-8"))
 
 
-@pytest.fixture(scope="session")
-def zipped_fb2_with_cover(fb2_with_cover):
-    """ZIP архив, содержащий FB2 файл с обложкой.
-
-    ZIP-архив, содержащий один файл ``book.fb2`` (с обложкой). Полезен при тестировании
-    распаковки архивов.
-
-    :scope: session
-    :returns: BytesIO с ZIP-архивом
-    :rtype: io.BytesIO
-    """
-    zip_buffer = io.BytesIO()
-    with zipfile.ZipFile(zip_buffer, "w") as zip_file:
-        zip_file.writestr("book.fb2", fb2_with_cover.getvalue())
-    zip_buffer.seek(0)
-    return zip_buffer

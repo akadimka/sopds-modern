@@ -1,3 +1,5 @@
+"""Генератор FB2-книг для тестов (fb2_book_fabric) и объект автора."""
+
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
