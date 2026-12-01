@@ -1223,18 +1223,10 @@ class RegenCSVService:
 
         _log.info(f"[SERIES folders] → {time.perf_counter()-_t:.2f}s")
         self.logger.log("[OK] Series extracted from folder structure (Variant B)")
-        def _chk(label):
-            for r in self.records:
-                if 'Зверь лютый (Бирюк' in r.file_path:
-                    _log.info(f"[{label}] {r.file_path[-35:]} | ser_src={r.series_source!r}")
-                    break
-        _chk("AFTER_VARB")
-        ctx._chk = _chk
 
 
     def _regen_run_passes(self, progress_callback, ctx) -> None:
         """regenerate, шаг 5: SERIES PASS 2/3 и PASS 3-6."""
-        _chk = ctx._chk
         precache = ctx.precache
         # ===== SERIES PASS 2 =====
         if progress_callback:
@@ -1248,7 +1240,6 @@ class RegenCSVService:
         pass2_series.execute(self.records)
         _log.info(f"[SERIES PASS 2] → {time.perf_counter()-_t:.2f}s")
         self.logger.log("[OK] Series PASS 2: Extracted from filenames")
-        _chk("AFTER_P2S")
 
         # ===== SERIES PASS 3 =====
         if progress_callback:
@@ -1259,7 +1250,6 @@ class RegenCSVService:
         pass3_series.execute(self.records)
         _log.info(f"[SERIES PASS 3] → {time.perf_counter()-_t:.2f}s")
         self.logger.log("[OK] Series PASS 3: Normalized series names")
-        _chk("AFTER_P3S")
 
         # ===== PASS 3 =====
         if progress_callback:
@@ -1279,7 +1269,6 @@ class RegenCSVService:
         pass4.execute(self.records)
         _log.info(f"[PASS 4] → {time.perf_counter()-_t:.2f}s")
         self.logger.log("[OK] PASS 4: Consensus applied")
-        _chk("AFTER_P4")
 
         # ===== PASS 5 =====
         if progress_callback:

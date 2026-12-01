@@ -10,6 +10,7 @@ from .fb2_utils import long_path
 
 _log = logging.getLogger(__name__)
 
+DEFAULT_CACHE_PATH = Path(__file__).parent / "metadata_cache.db"
 _CONTENT_HASH_BYTES = 256 * 1024  # 256 KB — совпадает с gui_duplicate_finder._file_hash
 
 
@@ -47,8 +48,11 @@ class MetadataCache:
     следующего запуска пайплайна без ручного вмешательства.
     """
 
-    def __init__(self, cache_path: Path = Path("metadata_cache.db")):
-        self.cache_path = cache_path
+    def __init__(self, cache_path: Optional[Path] = None):
+        # По умолчанию — рядом с пакетом, как .library_cache.db: раньше путь был
+        # относительным, и файл появлялся там, откуда запущен процесс (корень
+        # проекта, src/, папка службы) — у каждого запуска свой кэш.
+        self.cache_path = cache_path if cache_path is not None else DEFAULT_CACHE_PATH
         self._parser_version = _compute_parser_version()
         self._disabled = False
         try:
