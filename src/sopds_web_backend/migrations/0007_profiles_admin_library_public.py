@@ -1,7 +1,7 @@
 """Профили всем пользователям (раньше `UserProfile` создавался только при
 первом заходе на страницу профиля) и «библиотека открыта всем» у
 суперпользователя — после перехода на владение книгами пользователи видят то
-же, что раньше (docs/multiuser-design.md, docs/multiuser-plan.md шаг 1.1)."""
+же, что раньше (docs/multiuser-design.md, этап 1, шаг 1.1)."""
 from django.conf import settings
 from django.db import migrations
 

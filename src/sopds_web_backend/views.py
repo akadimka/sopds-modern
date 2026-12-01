@@ -1200,7 +1200,7 @@ def _settings_context(request, sm, active_tab, errors=(), users_error=None, news
 def _notify_candidates(autosync):
     """Кому можно слать оповещения автосинхронизации (привязавшие Telegram) и
     кто отмечен; не отмечено ни разу — суперпользователи
-    (docs/autosync-notifications-plan.md). Имена — только суперпользователю."""
+    (docs/watch-folder-autosync-design.md, «Получатели оповещений»). Имена — только суперпользователю."""
     from .telegram_users import notify_candidates
     chosen = autosync.get('notify_users')
     chosen = None if chosen is None else {int(i) for i in chosen}

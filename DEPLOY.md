@@ -137,7 +137,6 @@ SOPDS_DB_ENGINE=sqlite
 SOPDS_DB_NAME=sopds.db
 ALLOWED_HOSTS=<IP-адрес сервера>,localhost
 TIME_ZONE=Europe/Moscow
-SOPDS_BOOK_PATH=/path/to/your/ebook/library
 ```
 
 > **Для PostgreSQL** замените строки с DB:
@@ -455,9 +454,8 @@ sudo -u www-data DJANGO_SETTINGS_MODULE=sopds.settings.base ../.venv/bin/python 
 
 > ⚠️ Сначала разрешите SSH (тот порт, на котором вы сейчас подключены),
 > и только потом включайте firewall — иначе потеряете доступ к серверу.
-> На втором сервере (`docs/deploy-sopds-modern-2-status.md`) после
-> `ufw enable` пропал доступ по всем портам; держите под рукой консольный
-> доступ (KVM/IPMI/физический) на случай `ufw disable`.
+> Бывало, что после `ufw enable` пропадал доступ по всем портам; держите
+> под рукой консольный доступ (KVM/IPMI/физический) на случай `ufw disable`.
 
 ```bash
 ufw allow <SSH-порт>/tcp
@@ -1082,42 +1080,35 @@ sudo -u www-data DJANGO_SETTINGS_MODULE=sopds.settings.base ../.venv/bin/python 
 - `/admin/` → Django Admin
 
 Войдите как суперпользователь и в разделе **FB2Parser → Настройки** заполните:
-- **Путь к библиотеке** — папка с вашими FB2-файлами (`SOPDS_BOOK_PATH` из `.env`)
+- **Путь к библиотеке** — папка с вашими FB2-файлами (задаётся в настройках сайта, вкладка «Общие»)
 - **Путь к файлу жанров** — `/opt/sopds-modern/src/fb2_data/genres.xml`
 
 ---
 
 ## Обновление
 
-> **Один раз, если клон сделан до 2026-10-02:** история `master` на
-> GitHub переписана (из старого коммита удалены данные сервера), поэтому
-> `git pull` на старом клоне не сработает. Обновите так, затем дальше —
-> как обычно:
->
-> ```bash
-> cd /opt/sopds-modern
-> git status --short          # что изменено на сервере
-> git stash                   # сохранить правки (app_settings.json, genres.xml…)
-> git fetch origin && git reset --hard origin/master
-> git stash pop               # вернуть их поверх новой истории
-> ```
->
-> `app_settings.json` и `genres.xml` отслеживаются git и правятся через
-> веб-интерфейс прямо на сервере — без `git stash` `reset --hard` их
-> перезапишет. `.env`, `secret_key.txt`, `config.json`, база и библиотека
-> в git не входят и не затрагиваются.
-
 ```bash
 cd /opt/sopds-modern
-git pull
-uv sync --no-dev
+sudo -u www-data git status --short     # см. ниже, если что-то изменено
+sudo -u www-data git fetch origin
+sudo -u www-data git merge --ff-only origin/master
+uv sync --no-dev                        # если менялись pyproject.toml / uv.lock
 cd src
-export DJANGO_SETTINGS_MODULE=sopds.settings.base
-../.venv/bin/python compile_messages.py
-../.venv/bin/python manage.py migrate
-../.venv/bin/python manage.py collectstatic --noinput
-systemctl restart sopds-modern
+sudo -u www-data bash -c 'set -a; . ./.env; set +a
+  ../.venv/bin/python compile_messages.py
+  ../.venv/bin/python manage.py migrate
+  ../.venv/bin/python manage.py collectstatic --noinput
+  ../.venv/bin/python manage.py check'
+systemctl restart "sopds-*.service"     # сайт, сканер, наблюдение, бот, рейтинги
 ```
+
+- `collectstatic` обязателен: статика раздаётся по манифесту whitenoise, без
+  него правки JS/CSS не доходят до браузера.
+- `app_settings.json` и `genres.xml` отслеживаются git и правятся через
+  веб-интерфейс прямо на сервере (fb2parser: «Объединить», замены имён,
+  жанры). Если `git status` их показывает — сначала забрать изменения в
+  репозиторий отдельным коммитом, иначе `merge --ff-only` остановится.
+  `.env`, `secret_key.txt`, `config.json`, база и библиотека в git не входят.
 
 ---
 

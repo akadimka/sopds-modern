@@ -351,7 +351,7 @@ class TestLinkBaseArcBookIntoNamedSeries:
 
 class TestSeriesSuffixCorrectionFolderPathLeak:
     """Подтверждено на реальных файлах ("Поселягин Владимир\\Криминал",
-    live-проверка на машине с доступом к \\\\turnkey\\Docs\\Books —
+    live-проверка на машине с доступом к сетевой папке с библиотекой;
     см. docs/quality-roadmap.md, пункт 5, баг №3): изначальный фикс
     apply_series_consensus() (TestSeriesConsensusFolderPathLeak выше) не
     останавливал утечку — на реальной библиотеке она шла через ДРУГОЙ,

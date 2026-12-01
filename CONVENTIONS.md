@@ -72,23 +72,17 @@ except ValueError as err:
 ## 7. Тестирование
 
 - Фреймворк: `pytest`.
-- Запуск: `just test` (или `python -m pytest tests/ --ds=sopds.settings.test`).
+- Запуск: `python -m pytest` (настройки `sopds.settings.test` — в `pyproject.toml`);
+  слои — `-m unit` / `-m integration` / `-m acceptance` (маркер ставит `conftest.py` папки).
 - Фикстуры: в `tests/fixtures/`, сгруппированы по модулям, реэкспорт через `__init__.py`.
 - Доступность фикстур: через `pytest_plugins` в `conftest.py`, без `from .fixtures import *`.
 - Параметризация: `@pytest.mark.parametrize` для исключения дублирования.
-- Бенчмарки: `just benchmark`.
+- Бенчмарки: `python -m pytest --benchmark-only`.
 
 ## 8. Git
 
-- **Ветки:** `dev` — основная разработка, `main` — стабильный релиз.
-- **Сообщения коммитов:** [Conventional Commits](https://www.conventionalcommits.org/).
-  - `feat:` — новая функциональность
-  - `fix:` — исправление ошибки
-  - `refactor:` — рефакторинг без изменения поведения
-  - `test:` — изменения в тестах
-  - `docs:` — документация
-  - `chore:` — обслуживание (зависимости, CI, конфиги)
-- Один коммит = одно логическое изменение.
+Ветка, типы коммитов и выпуски — в [CONTRIBUTING.md](CONTRIBUTING.md) и
+CLAUDE.md («Git-дисциплина», «Версии и выпуски»).
 
 ## 9. Django
 
@@ -96,20 +90,7 @@ except ValueError as err:
 - **Миграции:** создавать через `python src/manage.py makemigrations`, коммитить в репозиторий.
 - **Модели:** наследовать от `django.db.models.Model`, именовать в единственном числе (`Book`, `Author`).
 
-## 10. Justfile
-
-Основные команды:
-
-| Команда | Описание |
-|---|---|
-| `just test` | Запуск тестов (sqlite) |
-| `just benchmark` | Только бенчмарки |
-| `just coverage` | Покрытие кода |
-| `just lint` | ruff check |
-| `just format` | ruff format |
-| `just typecheck` | mypy |
-| `just postgres_tests` | Тесты на postgres |
-## 11. Примеры
+## 10. Примеры
 
 | Ситуация | Плохо | Хорошо |
 |---|---|---|

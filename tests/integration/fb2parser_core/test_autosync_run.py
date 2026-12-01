@@ -467,7 +467,7 @@ def test_notify_include_hides_books_from_channel_for_good(tmp_path, monkeypatch)
     assert not [t for c, t in tg.sent if c == "@news"]
 
 
-# ---------- получатели оповещений (docs/autosync-notifications-plan.md) ----------
+# ---------- получатели оповещений (docs/watch-folder-autosync-design.md, «Получатели оповещений») ----------
 
 class _PerChatTelegram(_FakeBotAPI):
     """Как бот, но у одного получателя отправка не проходит (заблокировал бота)."""

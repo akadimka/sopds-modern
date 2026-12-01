@@ -60,6 +60,9 @@
 
 ## Связанные файлы кода
 
+- `fb2parser_core/evidence.py` — эти правила в коде: `series_source_rank()`
+  (приоритет источника серии) и `pick_winner()` (выбор между кандидатами);
+  новые места выбора источника — через них, а не своими сравнениями.
 - `fb2parser_core/regen_csv.py` — оркестрация 6 пасов.
 - `fb2parser_core/passes/pass1_read_files.py` — сбор файлов, папочный
   консенсус (`Precache`).

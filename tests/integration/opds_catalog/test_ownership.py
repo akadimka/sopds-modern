@@ -1,5 +1,5 @@
 """Модуль учёта владения файлами библиотеки (opds_catalog/ownership.py,
-docs/multiuser-plan.md шаг 1.2)."""
+docs/multiuser-design.md, этап 1, шаг 1.2)."""
 import os
 
 import pytest

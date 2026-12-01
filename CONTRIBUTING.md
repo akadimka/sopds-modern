@@ -1,72 +1,43 @@
-# Contributing to SOPDS MODERN
+# Как вносить изменения
 
-## Ветки
+Подробные правила проекта (видимость книг, журнал действий, безопасность
+учётной записи, i18n, выпуски) — в [CLAUDE.md](CLAUDE.md); стиль кода — в
+[CONVENTIONS.md](CONVENTIONS.md). Здесь — короткая выжимка.
 
-- `dev` — основная ветка разработки. Все PR направляются сюда.
-- `main` — стабильный релиз. Мержится из `dev` после тестирования.
+## Ветка и коммиты
 
-## Коммиты
+- Работа идёт в `master`; перед отправкой — `git fetch origin` и проверка
+  расхождения, слияние — `git merge`, не rebase.
+- Стейджить конкретные файлы, не `git add -A`. `src/fb2_data/settings/
+  config.json` — только локальный, никогда не коммитить.
+- Сообщение коммита — [Conventional Commits](https://www.conventionalcommits.org/),
+  тип обязателен (по нему считается номер версии):
 
-Формат — [Conventional Commits](https://www.conventionalcommits.org/):
+  | Тип | Когда | Версия |
+  |---|---|---|
+  | `feat!:` / `fix!:` / строка `BREAKING:` | обновление требует ручных действий на сервере | X |
+  | `feat:` | новая видимая возможность | YY |
+  | `fix:`, `security:`, `perf:`, `data:` | исправление; `data:` — общие данные (`genres.xml`, `app_settings.json`) | ZZZ |
+  | `docs:`, `test:`, `ci:`, `chore:`, `style:`, `refactor:` | без видимого эффекта | не меняет |
 
-```
-<type>(<scope>): <описание>
-```
+- Один коммит — одно логическое изменение.
 
-**Типы:**
-
-| Тип | Когда использовать |
-|---|---|
-| `feat` | Новая функциональность |
-| `fix` | Исправление ошибки |
-| `refactor` | Рефакторинг без изменения поведения |
-| `test` | Добавление/изменение тестов |
-| `docs` | Документация |
-| `chore` | Обслуживание (зависимости, CI, конфиги) |
-
-**Примеры:**
-```
-feat(tests): add postgres test runner
-fix(parser): handle empty FB2 description
-refactor(models): extract AuthorQuerySet
-```
-
-Один коммит = одно логическое изменение.
-
-## Процесс PR
-
-1. Создать ветку от `dev`: `git checkout -b feat/my-feature`
-2. Внести изменения, закоммитить
-3. Убедиться, что тесты проходят:
-
-   ```bash
-   just test
-   ```
-
-4. Открыть Pull Request в `dev`
-
-## Code Review
-
-- Код форматируется `ruff` — настройки в `pyproject.toml`.
-- Типы проверяются `mypy` — исключения только для архитектурно необходимых.
-- Тесты обязательны для новой функциональности и исправлений.
-- Docstrings — на русском, стиль ReST для публичных API.
-
-## Перед отправкой
+## Перед коммитом
 
 ```bash
-just lint        # ruff check
-just format      # ruff format
-just test        # pytest
-just typecheck   # mypy (по возможности)
+ruff check .
+python -m pytest            # весь набор; слои: -m unit / -m integration / -m acceptance
+python src/compile_messages.py   # если менялись переводы
 ```
 
-## Окружение
+- Исправление — с тестом, который падает без него.
+- Новый UI-текст — в `{% trans %}` и перевод в `locale/ru/.../django.po`.
+- Разобранный случай разбора библиотеки (regen_csv / fb2_compiler) —
+  регрессионный тест по `tests/integration/fb2parser_core/README.md` и строка
+  в указатель `docs/quality-roadmap.md`.
 
-```bash
-uv sync --group dev
-pre-install      # pre-commit install (рекомендуется)
-```
+## Выпуск
 
-Полные конвенции — в `CONVENTIONS.md`.
-Для AI-ассистентов — `AGENTS.md`.
+`python scripts/version.py next` → `release` → коммит выпуска → `tag` →
+`git push origin master` и тег; затем обновление сервера (DEPLOY.md,
+«Обновление»). Подробно — CLAUDE.md, «Версии и выпуски».

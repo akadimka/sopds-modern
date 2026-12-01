@@ -117,7 +117,7 @@ class SettingsManager:
         # код входа для суперпользователей через Telegram (sopds_web_backend/login_codes.py)
         "admin_login_code": False,
         # кому слать оповещения автосинхронизации: id учётных записей с привязанным
-        # Telegram; None — все суперпользователи (docs/autosync-notifications-plan.md)
+        # Telegram; None — все суперпользователи (docs/watch-folder-autosync-design.md, «Получатели оповещений»)
         "notify_users": None,
     }
 

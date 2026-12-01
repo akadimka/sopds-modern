@@ -1,5 +1,5 @@
 """Учёт владельцев файлов библиотеки для операций fb2parser
-(docs/multiuser-design.md, docs/multiuser-plan.md шаг 1.4).
+(docs/multiuser-design.md, этап 1, шаг 1.4).
 
 fb2parser_core не зависит от Django: здесь — только точка вызова. Каждая
 операция, которая кладёт файл в библиотеку, двигает, сливает или удаляет

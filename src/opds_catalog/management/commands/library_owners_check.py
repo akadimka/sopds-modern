@@ -1,5 +1,5 @@
 """Сверка владения файлами библиотеки с диском и каталогом
-(opds_catalog.ownership.reconcile, docs/multiuser-plan.md шаг 1.3).
+(opds_catalog.ownership.reconcile, docs/multiuser-design.md, этап 1, шаг 1.3).
 
     manage.py library_owners_check            # только отчёт
     manage.py library_owners_check --apply    # применить

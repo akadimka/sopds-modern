@@ -265,7 +265,7 @@ class SOPDSBaseFeed(Feed):
         Объект фида создаётся один раз (urls.py) и общий для всех запросов и
         потоков сервера: ничего, что относится к запросу (пользователь, язык,
         путь), не хранится в `self` — только в `obj` из `get_object()` и в
-        самих элементах фида (docs/multiuser-plan.md шаг 1.6).
+        самих элементах фида (docs/multiuser-design.md, этап 1, шаг 1.6).
 
         :param request: поступивший запрос
         :type: request: HttpRequest

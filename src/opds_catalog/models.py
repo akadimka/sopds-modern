@@ -335,7 +335,7 @@ class BookOwner(models.Model):
 class LibraryOwnershipLog(models.Model):
     """Журнал изменений владения (opds_catalog/ownership.py): кто, что и
     когда получил, потерял, куда переехал файл — для разбора расхождений и
-    для журнала суперпользователя (этап 4 docs/multiuser-plan.md)."""
+    для журнала суперпользователя (этап 4 docs/multiuser-design.md)."""
 
     ASSIGN = "assign"
     TRANSFER = "transfer"

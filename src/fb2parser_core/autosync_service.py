@@ -743,7 +743,7 @@ def notify(service: "AutosyncService", result: RunResult,
 
     `recipients` — [(chat id, решает ли)]: суперпользователь получает ссылку
     на «Входящие», назначенный пользователь — то же сообщение без неё
-    (docs/autosync-notifications-plan.md). Не задано — только «chat id
+    (docs/watch-folder-autosync-design.md, «Получатели оповещений»). Не задано — только «chat id
     суперпользователя» из настроек.
 
     `include(строка журнала)` — какие новинки можно показать в канале (он

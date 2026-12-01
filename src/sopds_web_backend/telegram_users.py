@@ -142,7 +142,7 @@ def autosync_recipients(cfg: Dict[str, Any]) -> List[Tuple[str, bool]]:
     с привязанным Telegram). Решать (кнопки жанра, ссылка на «Входящие») —
     только суперпользователь; назначенный получает те же сообщения без них.
     «Chat id суперпользователя» из настроек — тоже получатель, как раньше
-    (docs/autosync-notifications-plan.md)."""
+    (docs/watch-folder-autosync-design.md, «Получатели оповещений»)."""
     chosen = cfg.get("notify_users")
     chosen = None if chosen is None else {int(i) for i in chosen}
     recipients: Dict[str, bool] = {}
