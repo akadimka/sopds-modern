@@ -9,25 +9,21 @@ test_compile_completeness.py) — обнаружено при проверке �
 диске могло полностью перевернуть решение (оставить урезанное издание
 вместо действительно более полных частей).
 
-Использует ту же fixture (tests/data/compile_completeness/), что и
+Использует тот же синтетический набор (tests/fb2_factory.build_compile_completeness), что и
 test_compile_completeness.py, но сжимает более полные узкие части
 ("1-3"/"4-5") перед прогоном — на КОПИИ во временной директории, чтобы не
 трогать закоммиченные данные.
 """
-import shutil
-from pathlib import Path
 
 from fb2parser_core import regen_csv
 from fb2parser_core.fb2_compiler import FB2CompilerService
 from fb2parser_core.fb2_utils import compress_fb2_file
 from fb2parser_web.fb2parser_bridge import _config_path
-
-LIBRARY_ROOT = Path(__file__).resolve().parents[2] / "data" / "compile_completeness"
+from tests.fb2_factory import build_compile_completeness
 
 
 def test_fuller_narrower_precompiles_still_win_when_compressed(tmp_path):
-    work_dir = tmp_path / "compile_completeness"
-    shutil.copytree(LIBRARY_ROOT, work_dir)
+    work_dir = build_compile_completeness(tmp_path / "compile_completeness")
     author_dir = work_dir / "Автор Тест"
 
     # Сжимаем более полные (реально бОльшие по контенту) узкие части — на

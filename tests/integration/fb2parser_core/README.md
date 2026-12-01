@@ -60,8 +60,8 @@
 
 ## Тесты компилятора с контролируемым размером файлов
 
-`test_compile_completeness.py` + `tests/data/compile_completeness/` +
-`scripts/build_compile_completeness_fixture.py` — отдельный, полностью
+`test_compile_completeness*.py` + `tests/fb2_factory.build_compile_completeness`
+(строит набор во временной папке теста) — отдельный, полностью
 СИНТЕТИЧЕСКИЙ (не из реальной библиотеки) fixture-набор для случаев,
 где сам РАЗМЕР файла на диске имеет значение для проверки (например,
 "выбор лучшей предкомпиляции не должен ориентироваться только на

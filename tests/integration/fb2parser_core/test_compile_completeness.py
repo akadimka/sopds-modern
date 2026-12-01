@@ -6,10 +6,9 @@
 "1-3" (2021) + "4-5" (2022), которые вместе почти вдвое больше по
 размеру — реальный текст части книг терялся бы при компиляции.
 
-tests/data/compile_completeness/ — синтетическая fixture, построенная
-scripts/build_compile_completeness_fixture.py (воспроизводит файлы байт в
-байт): те же имена/структура паттерна, что и в реальном случае, но с
-фиктивным текстом.
+Синтетическая библиотека (tests/fb2_factory.build_compile_completeness,
+строится во временной папке): те же имена/структура паттерна, что и в
+реальном случае, но с фиктивным текстом нужного объёма.
 """
 from pathlib import Path
 
@@ -18,16 +17,20 @@ import pytest
 from fb2parser_core import regen_csv
 from fb2parser_core.fb2_compiler import FB2CompilerService
 from fb2parser_web.fb2parser_bridge import _config_path
-
-LIBRARY_ROOT = Path(__file__).resolve().parents[2] / "data" / "compile_completeness"
+from tests.fb2_factory import build_compile_completeness
 
 
 @pytest.fixture(scope="module")
-def group():
+def library_root(tmp_path_factory):
+    return build_compile_completeness(tmp_path_factory.mktemp("compile_completeness"))
+
+
+@pytest.fixture(scope="module")
+def group(library_root):
     service = regen_csv.RegenCSVService(_config_path())
-    records = service.generate_csv(str(LIBRARY_ROOT), output_csv_path=None)
+    records = service.generate_csv(str(library_root), output_csv_path=None)
     svc = FB2CompilerService()
-    groups = svc.find_groups(records, LIBRARY_ROOT)
+    groups = svc.find_groups(records, library_root)
     matches = [g for g in groups if g.author == "Автор Тест"]
     assert len(matches) == 1
     return matches[0]
@@ -63,19 +66,16 @@ def test_web_preview_name_matches_real_compiled_name(tmp_path):
     могут разойтись физически.
 
     ВАЖНО: `compile_group()` безусловно удаляет `group.duplicate_paths`
-    (не только при `delete_sources=True`) — работаем на КОПИИ fixture во
-    временной директории, а не на закоммиченных файлах напрямую, иначе
-    прогон теста стирает "Пенталогия"-файл из tests/data/.
+    (не только при `delete_sources=True`) — у теста свой экземпляр набора
+    (не общий с фикстурой `group` модуля).
     """
     import re
-    import shutil
 
     from fb2parser_core import regen_csv
     from fb2parser_core.fb2_compiler import FB2CompilerService
     from fb2parser_web.fb2parser_bridge import _config_path
 
-    work_dir = tmp_path / "compile_completeness"
-    shutil.copytree(LIBRARY_ROOT, work_dir)
+    work_dir = build_compile_completeness(tmp_path / "compile_completeness")
 
     service = regen_csv.RegenCSVService(_config_path())
     records = service.generate_csv(str(work_dir), output_csv_path=None)
