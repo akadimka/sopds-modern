@@ -344,6 +344,27 @@ class LibraryMemory:
             conn.execute("DELETE FROM print_samples WHERE book = ?", row)
             conn.execute("DELETE FROM prints WHERE id = ?", row)
 
+    def text_pairs(self) -> List[Tuple[str, str, int, int, int, int, int]]:
+        """Все пары книг библиотеки с общими абзацами выборки (как text_matches,
+        но книга с книгой): (путь a, путь b, общих, выборка a, выборка b,
+        абзацев a, абзацев b). Для чистки уже лежащих дублей."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "WITH common AS (SELECT hash FROM print_samples GROUP BY hash HAVING COUNT(*) BETWEEN 2 AND ?) "
+                "SELECT a.book, b.book, COUNT(*) FROM print_samples a "
+                "JOIN print_samples b ON a.hash = b.hash AND a.book < b.book "
+                "WHERE a.hash IN (SELECT hash FROM common) "
+                "GROUP BY a.book, b.book HAVING COUNT(*) >= ?",
+                (text_fingerprint.MAX_SHARED - 1, text_fingerprint.MIN_SHARED)).fetchall()
+            books = {i: (p, s or 0, n or 0) for i, p, s, n in conn.execute("SELECT id, path, sampled, paras FROM prints")}
+        return [(books[a][0], books[b][0], n, books[a][1], books[b][1], books[a][2], books[b][2])
+                for a, b, n in rows if a in books and b in books]
+
+    def author_book_counts(self) -> Counter:
+        """Сколько книг в папке каждого автора (по всем жанрам)."""
+        with self._connect() as conn:
+            return Counter(a for (a,) in conn.execute("SELECT author FROM books") if a)
+
     def text_matches(self, sample: Iterable[int]) -> List[TextMatch]:
         """Книги библиотеки (по последнему refresh), у которых с выборкой
         `sample` не меньше MIN_SHARED общих абзацев. Абзацы, которые есть у
