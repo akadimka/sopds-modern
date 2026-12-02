@@ -512,6 +512,7 @@ class AutosyncService:
             from .synchronization import SynchronizationService
             sync = SynchronizationService(self.config_path)
         sync.last_scan_path = root
+        sync.memory = self.memory           # дубли по тексту (docs/text-duplicates-design.md)
         # Папки авторов, ждущие автокомпиляции, — на диске: если процесс до
         # компиляции не доживёт, её доделает следующий прогон (баг №150).
         pending = PendingCompile.beside(self.lock_path)
@@ -547,7 +548,7 @@ class AutosyncService:
                       result: RunResult) -> List[Dict[str, Any]]:
         """Строки журнала: судьба каждой книги после синхронизации."""
         result.notes = {k: stats.get(k) or [] for k in ("reconciliation_notes", "genre_conflict_notes",
-                                                         "unknown_genre_notes")}
+                                                         "unknown_genre_notes", "text_duplicate_notes")}
         moved = {m["source"]: m for m in stats.get("moved_books") or []}
         rows = []
         for item in items:
@@ -723,6 +724,8 @@ def run_details(known: tuple, stats: Dict[str, Any], rows: List[Dict[str, Any]])
         "dup_library": max(0, stats.get("duplicates_deleted", 0) - stats.get("compilation_deletions", 0)),
         # из них — та же книга с другими авторами в описании (текст совпал)
         "dup_other_authors": stats.get("duplicates_other_authors", 0),
+        # из них — тот же текст под другим именем или внутри книги библиотеки
+        "dup_text": stats.get("duplicates_by_text", 0),
         "compiled": compile_result.get("built", compile_result.get("ok", 0)),
         "moved_present": stats.get("moved_present"),
         "compile_failed": compile_result.get("fail", 0),

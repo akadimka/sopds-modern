@@ -1,6 +1,6 @@
 """Поиск дублей книг в библиотеке по тексту. Только чтение: файлы не меняет.
 
-    python3 find_library_duplicates.py /srv/sopds-books --csv dups.csv > dups.txt
+    python3 scripts/find_library_duplicates.py /srv/sopds-books --csv dups.csv > dups.txt
 
 Дубль ищется не по имени, а по содержимому: одна и та же книга под разными
 названиями, авторами, в разных папках, разных изданиях, внутри сборника.
@@ -20,34 +20,35 @@
 
 Абзацы, которые встречаются больше чем в MAX_SHARED файлах (реклама
 раздачи, «Nota bene», типовые предисловия), в сравнении не участвуют.
-Нужна только стандартная библиотека Python 3.8+ (на сервере — `python3`).
+Отпечаток и пороги — src/fb2parser_core/text_fingerprint.py (тот же, что
+проверяет синхронизация); кроме него — только стандартная библиотека Python 3.8+.
+Запускать из папки проекта: `python3 scripts/find_library_duplicates.py …`.
 """
 from __future__ import annotations
 
 import argparse
 import csv
 import hashlib
-import html
 import os
-import re
 import sys
 import time
 import zipfile
 from collections import Counter, defaultdict
 from multiprocessing import Pool
+from pathlib import Path
 
-SAMPLE = 32            # берём абзац, если хэш делится на SAMPLE
-MIN_LEN = 30           # короче — не абзац текста (заголовки, «* * *», реплики)
-MIN_SAMPLED = 8        # меньше абзацев в выборке — по тексту не сравниваем (только «копия»)
-MAX_SHARED = 25        # абзац в стольких файлах и больше — шаблонный, не учитываем
-SAME, INSIDE, OVERLAP = 0.9, 0.9, 0.5
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+from fb2parser_core.text_fingerprint import (  # noqa: E402
+    KIND_INSIDE,
+    KIND_OVERLAP,
+    KIND_SAME,
+    MAX_SHARED,
+    MIN_SAMPLED,
+    classify,
+    text_print,
+)
 
-P_RE = re.compile(r'<p(?:\s[^>]*?)?(?<!/)>(.*?)</p>', re.S)
-TAG_RE = re.compile(r'<[^>]+>')
-NONWORD_RE = re.compile(r'\W+')
-BIN_RE = re.compile(r'<binary\b.*?</binary>', re.S)
-DECL_RE = re.compile(rb'<\?xml[^>]*encoding=["\']([\w-]+)')
-TITLE_RE = re.compile(r'<book-title>(.*?)</book-title>', re.S)
+KIND_NAMES = {KIND_SAME: 'тот же текст', KIND_INSIDE: 'входит в', KIND_OVERLAP: 'пересекаются'}
 
 
 def read_bytes(path: str) -> bytes:
@@ -63,24 +64,8 @@ def fingerprint(path: str):
     """(путь, md5 содержимого, абзацев, название, выборка хэшей) или (путь, ошибка)."""
     try:
         raw = read_bytes(path)
-        m = DECL_RE.search(raw[:300])
-        try:
-            text = raw.decode(m.group(1).decode() if m else 'utf-8', 'replace')
-        except LookupError:
-            text = raw.decode('utf-8', 'replace')
-        text = BIN_RE.sub('', text)
-        t = TITLE_RE.search(text[:20000])
-        title = ' '.join(html.unescape(TAG_RE.sub(' ', t.group(1))).split())[:120] if t else ''
-        sample, paras = set(), 0
-        for p in P_RE.findall(text):
-            norm = NONWORD_RE.sub('', html.unescape(TAG_RE.sub(' ', p)).lower())
-            if len(norm) < MIN_LEN:
-                continue
-            paras += 1
-            h = int.from_bytes(hashlib.blake2b(norm.encode('utf-8'), digest_size=8).digest(), 'big')
-            if h % SAMPLE == 0:
-                sample.add(h)
-        return path, hashlib.md5(raw).hexdigest(), paras, title, sample
+        tp = text_print(raw)
+        return path, hashlib.md5(raw).hexdigest(), tp.paras, tp.title, tp.sample
     except Exception as e:                       # битый zip, нет прав — в отчёт ошибок
         return path, f'{type(e).__name__}: {e}'
 
@@ -141,18 +126,12 @@ def main() -> int:
                     shared[tuple(sorted((files[i], files[j])))] += 1
     del index
     for (a, b), n in shared.items():
-        if (a, b) in pairs or n < 3:
+        if (a, b) in pairs:
             continue
-        a_in_b, b_in_a = n / len(samples[a]), n / len(samples[b])
-        if min(a_in_b, b_in_a) >= SAME:
-            kind = 'тот же текст'
-        elif max(a_in_b, b_in_a) >= INSIDE:
-            kind = 'входит в'
-        elif max(a_in_b, b_in_a) >= OVERLAP:
-            kind = 'пересекаются'
-        else:
-            continue
-        pairs[(a, b)] = (kind, a_in_b, b_in_a)
+        found = classify(n, len(samples[a]), len(samples[b]))
+        if found:
+            kind, a_in_b, b_in_a = found
+            pairs[(a, b)] = (KIND_NAMES[kind], a_in_b, b_in_a)
 
     order = {'копия': 0, 'тот же текст': 1, 'входит в': 2, 'пересекаются': 3}
     rows = []

@@ -241,6 +241,12 @@
         </table>
     </div>
     {% endif %}
+    {% if state.text_duplicate_notes %}
+    <details style="margin-top:0.5rem; font-size:0.85rem;">
+        <summary style="cursor:pointer;">{% trans "Removed as duplicates by text" %} ({{ state.text_duplicate_notes|length }})</summary>
+        {% include "fb2parser/text_duplicates_table.html" with notes=state.text_duplicate_notes %}
+    </details>
+    {% endif %}
     {% if state.genre_unified_notes %}
     <details style="margin-top:0.5rem; font-size:0.85rem;">
         <summary style="cursor:pointer;">{% trans "Series genre unified by majority of volumes" %} ({{ state.genre_unified_notes|length }})</summary>

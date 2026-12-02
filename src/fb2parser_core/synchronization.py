@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import ownership_hooks
+from . import ownership_hooks, text_fingerprint
 from .fb2_utils import (
     decode_mislabeled_utf8,
     fb2_body_text,
@@ -202,6 +202,14 @@ class SynchronizationService:
         # автокомпиляцию можно было доделать, даже если этот процесс до неё
         # не доживёт (баг №150).
         self.pending_compile = None
+        # Индекс библиотеки (fb2parser_core.library_memory.LibraryMemory) для
+        # проверки дублей по тексту (docs/text-duplicates-design.md). Задают
+        # ручная синхронизация и автосинхронизация; не задан — проверки нет.
+        self.memory = None
+        # Входящие книги «полнее, чем в библиотеке» (тот же автор/серия/
+        # название, текста больше) — им положено заменить книгу библиотеки,
+        # проверка по тексту их не трогает.
+        self._fuller_paths: set = set()
         
         # Statistics tracking
         # Смешанные значения (счётчики, списки заметок, множества путей).
@@ -210,6 +218,9 @@ class SynchronizationService:
             'duplicates_found': 0,
             'duplicates_deleted': 0,
             'duplicates_other_authors': 0,
+            # Удалены, потому что тот же текст уже есть в библиотеке (или
+            # входит в книгу библиотеки) — docs/text-duplicates-design.md.
+            'duplicates_by_text': 0,
             'compilation_deletions': 0,
             'folders_deleted': 0,
             'errors': 0,
@@ -231,6 +242,7 @@ class SynchronizationService:
             'genre_unified_notes': [],
             'genre_conflict_notes': [],
             'moved_books': [],
+            'text_duplicate_notes': [],
         }
     
     def _log(self, msg: str):
@@ -468,6 +480,12 @@ class SynchronizationService:
                     f"в исходной папке, не перемещены и не удалены."
                 )
 
+            # Step 3b: та же книга под другим именем, автором, в другой
+            # папке или внутри сборника — по тексту (docs/text-duplicates-design.md).
+            text_notes = self._drop_text_duplicates(records, folder_structure, set(hold_files or ()),
+                                                    progress_callback)
+            self.stats['text_duplicate_notes'] = text_notes
+
             genre_unified_notes, genre_conflict_notes = self._unify_series_genres(folder_structure)
             self.stats['genre_unified_notes'] = genre_unified_notes
             self.stats['genre_conflict_notes'] = genre_conflict_notes
@@ -493,6 +511,8 @@ class SynchronizationService:
                 )
             _needs_reconciliation |= {n['file_path'] for n in unknown_genre_notes}
             _needs_reconciliation |= set(hold_files or ())
+            # Дубли по тексту уже удалены (или не удалились — тогда остаются на месте).
+            _needs_reconciliation |= {n['file_path'] for n in text_notes}
             _records_to_move = [r for r in records if r.file_path not in _needs_reconciliation]
             _source_of = {id(r): r.file_path for r in _records_to_move}
 
@@ -552,6 +572,7 @@ class SynchronizationService:
             self._log(f"  Файлов перемещено: {self.stats['files_moved']}")
             self._log(f"  Дубликатов (по БД) найдено и удалено: {self.stats['duplicates_found']}")
             self._log(f"  Одиночных томов удалено по компиляциям: {self.stats.get('compilation_deletions', 0)}")
+            self._log(f"  Дублей по тексту удалено: {self.stats.get('duplicates_by_text', 0)}")
             self._log(f"  Папок удалено: {self.stats['folders_deleted']}")
             self._log(f"  Ошибок: {self.stats['errors']}")
             self._log("=" * 60)
@@ -762,6 +783,7 @@ class SynchronizationService:
               и сообщаем, что нужна ручная сверка/перенос старой записи.
         """
         self._log("Построение структуры папок")
+        self._fuller_paths = set()
 
         folder_structure = {}
         duplicates = defaultdict(list)
@@ -892,6 +914,7 @@ class SynchronizationService:
                 # вычищались и проверка почти не срабатывала; с синхронизацией,
                 # которая сразу сжимает, записи живые (2026-11-05).
                 self._log(f"  [{i+1}] ПОЛНЕЕ, ЧЕМ В БИБЛИОТЕКЕ: {record.file_path} — не дубликат")
+                self._fuller_paths.add(record.file_path)
                 in_db = False
 
             if in_db:
@@ -1026,6 +1049,109 @@ class SynchronizationService:
         self._log(f"  Итого файлов в структуре: {len(folder_structure)}")
 
         return folder_structure, reconciliation_notes
+
+    def _drop_text_duplicates(self, records: List, folder_structure: Dict, hold: set,
+                              progress_callback: Optional[Callable] = None) -> List[Dict]:
+        """Удалить входящие книги, текст которых уже есть в библиотеке
+        (docs/text-duplicates-design.md, решение пользователя 2026-12-02):
+
+          тот же текст — книга библиотеки и входящая почти целиком друг в
+                         друге: [litres]-издание, переиздание под новым
+                         названием, другое написание автора, другая папка
+                         или жанр;
+          входит в     — входящая почти целиком внутри книги библиотеки:
+                         том рядом с компиляцией серии, роман рядом с
+                         собранием сочинений.
+
+        Входящая, внутри которой книга библиотеки (сборник при отдельных
+        томах, более полное издание), — не дубль, переносится как обычно.
+        Внутри порции так же: книги проверяются от большей к меньшей, из двух
+        с одинаковым текстом остаётся первая. Не трогаются: придержанные
+        автосинхронизацией (hold) и «полнее, чем в библиотеке» по ключу
+        (их заменит _resolve_target_collision).
+
+        Удалённые (и не удалившиеся) убираются из folder_structure.
+        Возвращает заметки для отчёта: file_path, kind (same / inside),
+        match (путь в библиотеке или во входящих), in_library, share (% текста
+        входящей в найденной), deleted.
+        """
+        memory = getattr(self, 'memory', None)
+        if memory is None:
+            return []
+        fuller = getattr(self, '_fuller_paths', set())
+        if progress_callback:
+            progress_callback(48, 100, "Дубли по тексту: индекс библиотеки")
+        self._log("Проверка дублей по тексту: обновление индекса библиотеки")
+
+        def _index_progress(done, total):
+            if progress_callback and total:
+                progress_callback(48, 100, f"Дубли по тексту: индекс библиотеки {done}/{total}")
+
+        try:
+            idx = memory.refresh(self.library_path, progress=_index_progress)
+        except Exception as e:  # индекс не главное: без него синхронизация идёт как раньше
+            self._log(f"⚠ Проверка дублей по тексту пропущена: индекс библиотеки не обновился ({e})")
+            return []
+        self._log(f"  Индекс: {idx['total']} книг, перечитано {idx['updated']}")
+
+        candidates = []
+        for rec in records:
+            path = rec.file_path
+            if path not in folder_structure or path in hold or path in fuller:
+                continue
+            try:
+                tp = text_fingerprint.text_print(read_fb2_bytes(self.last_scan_path / path))
+            except (OSError, ValueError):
+                continue
+            if tp.comparable:
+                candidates.append((rec, tp))
+        candidates.sort(key=lambda c: -c[1].paras)
+
+        accepted: List[Tuple[str, Any]] = []              # входящие, которые идут в библиотеку
+        batch_index: Dict[int, List[int]] = defaultdict(list)
+        notes: List[Dict] = []
+        for n, (rec, tp) in enumerate(candidates, 1):
+            if progress_callback and n % 20 == 0:
+                progress_callback(49, 100, f"Дубли по тексту: {n}/{len(candidates)}")
+            best = None                                   # (доля входящей, вид, где, в библиотеке)
+            for m in memory.text_matches(tp.sample):
+                found = text_fingerprint.classify(m.shared, len(tp.sample), m.sampled)
+                if found and found[1] >= text_fingerprint.INSIDE and (best is None or found[1] > best[0]):
+                    best = (found[1], found[0], m.path, True)
+            shared: Counter = Counter()
+            for h in tp.sample:
+                books = batch_index.get(h, ())
+                if len(books) < text_fingerprint.MAX_SHARED:
+                    shared.update(books)
+            for j, cnt in shared.items():
+                found = text_fingerprint.classify(cnt, len(tp.sample), len(accepted[j][1].sample))
+                if found and found[1] >= text_fingerprint.INSIDE and (best is None or found[1] > best[0]):
+                    best = (found[1], found[0], accepted[j][0], False)
+            if best is None:
+                for h in tp.sample:
+                    batch_index[h].append(len(accepted))
+                accepted.append((rec.file_path, tp))
+                continue
+
+            share, kind, match, in_library = best
+            what = "ТОТ ЖЕ ТЕКСТ" if kind == text_fingerprint.KIND_SAME else "ВХОДИТ В"
+            where = "библиотеке" if in_library else "этой порции"
+            self._log(f"  ДУБЛЬ ПО ТЕКСТУ ({what}, {share:.0%}): {rec.file_path} — уже в {where}: {match}")
+            self.stats['duplicates_found'] += 1
+            deleted = self._delete_incoming(rec)
+            if deleted:
+                self.stats['duplicates_by_text'] = self.stats.get('duplicates_by_text', 0) + 1
+            del folder_structure[rec.file_path]
+            notes.append({
+                'file_path': rec.file_path,
+                'kind': kind,
+                'match': match,
+                'in_library': in_library,
+                'share': round(share * 100),
+                'deleted': deleted,
+            })
+        self._log(f"  Дублей по тексту: {len(notes)} из {len(candidates)} проверенных")
+        return notes
 
     def _genres_manager(self):
         """Список жанров пользователя (genres.xml) — один на запуск."""

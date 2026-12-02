@@ -81,7 +81,9 @@ def get_autosync_service():
 
 def get_sync_service():
     from fb2parser_core.synchronization import SynchronizationService
-    return SynchronizationService(_config_path())
+    svc = SynchronizationService(_config_path())
+    svc.memory = get_library_memory()   # дубли по тексту (docs/text-duplicates-design.md)
+    return svc
 
 
 def get_normalization_settings():

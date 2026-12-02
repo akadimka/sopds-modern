@@ -2240,3 +2240,30 @@ msgstr "собрано или обновлено сборников:"
 #, python-format
 msgid "after the compilation: %(single)s remained as separate books, %(comp)s went into compilations (new, updated or already existing)"
 msgstr "после компиляции: отдельными книгами осталось %(single)s, в сборники (новые, обновлённые или уже имевшиеся) вошло %(comp)s"
+
+msgid "Removed as duplicates by text"
+msgstr "Удалены как дубли по тексту"
+
+msgid "The library already had the same text (another edition, title, author spelling, folder or genre) or a bigger book containing it (a series compilation, collected works). These incoming files were deleted."
+msgstr "В библиотеке уже был тот же текст (другое издание, название, написание автора, папка или жанр) или книга побольше, в которую он входит (сборник серии, собрание сочинений). Эти входящие файлы удалены."
+
+msgid "Already there"
+msgstr "Уже есть"
+
+msgid "Text"
+msgstr "Текст"
+
+msgid "could not be deleted — left in place"
+msgstr "не удалось удалить — оставлен на месте"
+
+msgid "in the same synchronization"
+msgstr "в этой же синхронизации"
+
+msgid "same text"
+msgstr "тот же текст"
+
+msgid "inside"
+msgstr "входит в"
+
+msgid "of them the same text under another name or inside a library book:"
+msgstr "из них тот же текст под другим именем или внутри книги библиотеки:"

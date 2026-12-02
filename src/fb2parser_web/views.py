@@ -3457,6 +3457,7 @@ def _run_sync_thread():
         genre_unified_notes = stats.pop("genre_unified_notes", None) or []
         genre_conflict_notes = stats.pop("genre_conflict_notes", None) or []
         unknown_genre_notes = stats.pop("unknown_genre_notes", None) or []
+        text_duplicate_notes = stats.pop("text_duplicate_notes", None) or []
 
         # duplicates_found и duplicates_deleted считают РАЗНОЕ (см.
         # SynchronizationService.stats): duplicates_found — только точные
@@ -3505,7 +3506,8 @@ def _run_sync_thread():
                         reconciliation_notes=reconciliation_notes,
                         genre_unified_notes=genre_unified_notes,
                         genre_conflict_notes=genre_conflict_notes,
-                        unknown_genre_notes=unknown_genre_notes)
+                        unknown_genre_notes=unknown_genre_notes,
+                        text_duplicate_notes=text_duplicate_notes)
 
     except SyncBusy:
         sync_job.update(error=str(_("Automatic synchronization is running right now — try again in a few minutes.")),
@@ -4034,7 +4036,8 @@ def _inbox_run_view(run):
     view = {"mode": run["mode"], "status": run["status"], "s": s, "has_details": "series" in s,
             "reconciliation": len(notes.get("reconciliation_notes") or []),
             "genre_conflicts": len(notes.get("genre_conflict_notes") or []),
-            "unknown_genres": len(notes.get("unknown_genre_notes") or [])}
+            "unknown_genres": len(notes.get("unknown_genre_notes") or []),
+            "text_duplicates": notes.get("text_duplicate_notes") or []}
     if s.get("moved_present") is not None:   # с v2.52.001: что стало с перенесёнными после компиляции
         view["in_compilations"] = max(0, (s.get("moved") or 0) - s["moved_present"])
     try:

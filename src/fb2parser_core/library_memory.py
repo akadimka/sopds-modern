@@ -17,6 +17,12 @@
 Отпечаток — SHA1 нормализованного фрагмента текста ``<body>``: синхронизация
 переписывает только ``<description>`` и перемещает файл, тело книги не
 меняется, поэтому исходник и книга в библиотеке получают один отпечаток.
+
+Ещё две таблицы — отпечаток всего текста для поиска дублей по тексту
+(``text_fingerprint``, docs/text-duplicates-design.md): ``prints`` (книга:
+абзацев, размер выборки) и ``print_samples`` (хэш абзаца выборки → книга).
+Синхронизация по ним находит, что входящая книга уже есть в библиотеке
+под другим именем, автором, в другой папке или внутри сборника.
 """
 from __future__ import annotations
 
@@ -32,7 +38,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from .fb2_utils import MAX_FB2_UNCOMPRESSED_SIZE, read_fb2_head
+from . import text_fingerprint
+from .fb2_utils import (
+    MAX_FB2_UNCOMPRESSED_SIZE,
+    TITLE_INFO_SCAN_LIMIT,
+    read_fb2_bytes,
+    read_fb2_head,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -141,6 +153,32 @@ def read_evidence(path: Path) -> Evidence:
     return extract_evidence(text) if text is not None else Evidence(None)
 
 
+_TITLE_INFO_END_RE = re.compile(rb"</(?:[\w.-]+:)?title-info\s*>")
+
+
+def read_evidence_and_print(path: Path) -> Tuple[Evidence, Optional[text_fingerprint.TextPrint]]:
+    """Отпечаток фрагмента, коды, издательские серии и отпечаток всего текста
+    за одно чтение файла. Не читается — (Evidence(None), None)."""
+    try:
+        raw = read_fb2_bytes(path)
+    except (OSError, ValueError) as e:
+        _log.warning("library_memory: не прочитан %s: %s", path, e)
+        return Evidence(None), None
+    head = raw[:HEAD_BYTES]
+    if not _TITLE_INFO_END_RE.search(head):            # как read_fb2_head (баг №136)
+        head = raw[:TITLE_INFO_SCAN_LIMIT]
+    return extract_evidence(_decode(head)), text_fingerprint.text_print(raw)
+
+
+@dataclass(frozen=True)
+class TextMatch:
+    """Книга библиотеки с общими абзацами выборки (LibraryMemory.text_matches)."""
+    path: str          # относительно библиотеки, через «/»
+    shared: int        # общих абзацев выборки
+    sampled: int       # размер выборки книги библиотеки
+    paras: int
+
+
 def is_book_file(name: str) -> bool:
     n = name.lower()
     return n.endswith(".fb2") or n.endswith(".fb2.zip")
@@ -191,6 +229,15 @@ CREATE TABLE IF NOT EXISTS books (
     pubseq TEXT
 );
 CREATE INDEX IF NOT EXISTS books_fp ON books(fingerprint);
+CREATE TABLE IF NOT EXISTS prints (
+    id INTEGER PRIMARY KEY,
+    path TEXT UNIQUE NOT NULL,
+    size INTEGER, mtime REAL, ver INTEGER,
+    paras INTEGER, sampled INTEGER
+);
+CREATE TABLE IF NOT EXISTS print_samples (hash INTEGER NOT NULL, book INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS print_samples_hash ON print_samples(hash);
+CREATE INDEX IF NOT EXISTS print_samples_book ON print_samples(book);
 CREATE TABLE IF NOT EXISTS orig_codes (
     fingerprint TEXT PRIMARY KEY,
     codes TEXT,
@@ -239,7 +286,11 @@ class LibraryMemory:
 
     # ---------- индекс библиотеки ----------
     def refresh(self, library_root, progress: Optional[Callable[[int, int], None]] = None) -> Dict[str, int]:
-        """Синхронизировать таблицу books с файлами библиотеки."""
+        """Синхронизировать таблицы books и prints с файлами библиотеки.
+
+        Читаются только новые и изменившиеся (размер, mtime) файлы — и все,
+        чей отпечаток текста посчитан старым способом (text_fingerprint.VERSION):
+        первый запуск после появления отпечатков читает всю библиотеку."""
         root = Path(library_root)
         files: Dict[str, Tuple[int, float]] = {}
         for dirpath, _dirs, names in os.walk(root):
@@ -253,22 +304,71 @@ class LibraryMemory:
                     files[os.path.relpath(full, root).replace(os.sep, "/")] = (st.st_size, st.st_mtime)
         with self._connect() as conn:
             known = {p: (s, m) for p, s, m in conn.execute("SELECT path, size, mtime FROM books")}
+            printed = {p: (s, m, v) for p, s, m, v in conn.execute("SELECT path, size, mtime, ver FROM prints")}
+        version = text_fingerprint.VERSION
         gone = [p for p in known if p not in files]
-        todo = [p for p, sm in files.items() if known.get(p) != sm]
-        rows = []
+        gone_prints = [p for p in printed if p not in files]
+        todo = [p for p, sm in files.items()
+                if known.get(p) != sm or printed.get(p) != (*sm, version)]
+        rows, prints = [], []
         for i, rel in enumerate(todo):
             if progress and i % 200 == 0:
                 progress(i, len(todo))
-            ev = read_evidence(root / rel)
+            ev, tp = read_evidence_and_print(root / rel)
             genre, author, series = parse_library_path(rel)
             size, mtime = files[rel]
             rows.append((rel, size, mtime, ev.fingerprint, genre, author, _SEP.join(series), _SEP.join(ev.pubseq)))
+            prints.append((rel, size, mtime, tp))
         with self._write_lock, self._connect() as conn:
             conn.executemany("DELETE FROM books WHERE path = ?", [(p,) for p in gone])
             conn.executemany(
                 "INSERT OR REPLACE INTO books(path, size, mtime, fingerprint, genre, author, series, pubseq) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
-        return {"total": len(files), "updated": len(rows), "removed": len(gone)}
+            for rel in gone_prints + [p[0] for p in prints]:
+                self._drop_print(conn, rel)
+            for rel, size, mtime, tp in prints:
+                cur = conn.execute(
+                    "INSERT INTO prints(path, size, mtime, ver, paras, sampled) VALUES (?, ?, ?, ?, ?, ?)",
+                    (rel, size, mtime, version, tp.paras if tp else 0, len(tp.sample) if tp else 0))
+                if tp and tp.comparable:
+                    conn.executemany("INSERT INTO print_samples(hash, book) VALUES (?, ?)",
+                                     [(h, cur.lastrowid) for h in tp.sample])
+        if progress and todo:
+            progress(len(todo), len(todo))
+        return {"total": len(files), "updated": len(rows), "removed": len(set(gone) | set(gone_prints))}
+
+    @staticmethod
+    def _drop_print(conn: sqlite3.Connection, rel: str) -> None:
+        row = conn.execute("SELECT id FROM prints WHERE path = ?", (rel,)).fetchone()
+        if row:
+            conn.execute("DELETE FROM print_samples WHERE book = ?", row)
+            conn.execute("DELETE FROM prints WHERE id = ?", row)
+
+    def text_matches(self, sample: Iterable[int]) -> List[TextMatch]:
+        """Книги библиотеки (по последнему refresh), у которых с выборкой
+        `sample` не меньше MIN_SHARED общих абзацев. Абзацы, которые есть у
+        MAX_SHARED книг и больше (реклама раздачи, типовые предисловия), не
+        считаются."""
+        hashes = list(sample)
+        books_of: Dict[int, Set[int]] = defaultdict(set)
+        with self._connect() as conn:
+            for i in range(0, len(hashes), 500):
+                chunk = hashes[i:i + 500]
+                for h, book in conn.execute(
+                        f"SELECT hash, book FROM print_samples WHERE hash IN ({','.join('?' * len(chunk))})", chunk):
+                    books_of[h].add(book)
+            counts: Counter = Counter()
+            for books in books_of.values():
+                if len(books) < text_fingerprint.MAX_SHARED:
+                    counts.update(books)
+            ids = [b for b, n in counts.items() if n >= text_fingerprint.MIN_SHARED]
+            found = []
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                found += conn.execute(
+                    f"SELECT id, path, sampled, paras FROM prints WHERE id IN ({','.join('?' * len(chunk))})",
+                    chunk).fetchall()
+        return [TextMatch(path, counts[book], sampled or 0, paras or 0) for book, path, sampled, paras in found]
 
     def known_series_and_authors(self) -> Tuple[Set[Tuple[str, str]], Set[str]]:
         """Что уже есть в библиотеке (по последнему refresh): пары (автор,

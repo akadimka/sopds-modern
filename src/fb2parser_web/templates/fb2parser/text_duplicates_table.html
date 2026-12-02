@@ -1,0 +1,22 @@
+{% load i18n %}{# Удалённые дубли по тексту (docs/text-duplicates-design.md); notes — SynchronizationService._drop_text_duplicates #}
+<div style="font-size:0.78rem; margin-top:0.3rem;">
+    {% trans "The library already had the same text (another edition, title, author spelling, folder or genre) or a bigger book containing it (a series compilation, collected works). These incoming files were deleted." %}
+</div>
+<table class="unstriped" style="font-size:0.78rem; margin-top:0.3rem;">
+    <thead>
+        <tr>
+            <th>{% trans "File" %}</th>
+            <th>{% trans "Already there" %}</th>
+            <th>{% trans "Text" %}</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for note in notes %}
+        <tr>
+            <td style="overflow-wrap:anywhere;">{{ note.file_path }}{% if not note.deleted %}<div style="color:#c0392b;">{% trans "could not be deleted — left in place" %}</div>{% endif %}</td>
+            <td style="overflow-wrap:anywhere;">{{ note.match }}{% if not note.in_library %}<div><em>{% trans "in the same synchronization" %}</em></div>{% endif %}</td>
+            <td style="white-space:nowrap;">{% if note.kind == "same" %}{% trans "same text" %}{% else %}{% trans "inside" %}{% endif %}, {{ note.share }}%</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
