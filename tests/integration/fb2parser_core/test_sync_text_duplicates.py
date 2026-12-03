@@ -191,3 +191,86 @@ def test_reports_list_removed_text_duplicates():
         assert "тот же текст, 97%" in page and "входит в, 100%" in page
         assert "в этой же синхронизации" in page and "не удалось удалить" in page
     assert "из них тот же текст под другим именем или внутри книги библиотеки: 2" in totals
+
+
+def test_library_volumes_inside_an_arriving_compilation_are_removed(tmp_path, lib, users, monkeypatch):
+    """Пришёл сборник, а его тома уже лежат в библиотеке (под другим
+    написанием автора, в корне автора) — тома удаляются, владельцы и отзывы
+    переходят к сборнику (решение пользователя 2026-12-02)."""
+    from fb2parser_core import ownership_hooks
+
+    vol1, vol2 = _paras("Звезды 1", 0, 600), _paras("Звезды 2", 0, 600)
+    old1 = _book(lib / "Фантастика" / "Иван Иванов" / "Иван Иванов - Звезды 1.fb2", vol1, "Звезды 1")
+    old2 = _book(lib / "Фантастика" / "Иванов Иван" / "Иванов Иван - Звезды 2.fb2", vol2, "Звезды 2")
+    other = _book(lib / "Фантастика" / "Иванов Иван" / "Иванов Иван - Луна.fb2", NOVEL, "Луна")
+    scan = tmp_path / "in"
+    _book(scan / "Иванов Иван" / "Звезды. Дилогия.fb2", vol1 + vol2, "Звезды. Дилогия")
+    merged = []
+    real_merge = ownership_hooks.merge
+    monkeypatch.setattr(ownership_hooks, "merge",
+                        lambda src, dst, keep_sources=False: (merged.append((src, dst)), real_merge(src, dst))[1])
+
+    stats = _svc(tmp_path, lib, scan).synchronize(allowed_folders={str(scan / "Иванов Иван")})
+
+    assert stats["files_moved"] == 1 and stats["library_inside_removed"] == 2
+    assert not old1.exists() and not old2.exists() and other.exists()
+    assert not (lib / "Фантастика" / "Иван Иванов").exists()            # пустая папка убрана
+    [new] = [m["path"].replace("\\", "/") for m in stats["moved_books"]]
+    notes = {n["path"]: n for n in stats["library_inside_notes"]}
+    assert set(notes) == {"Фантастика/Иван Иванов/Иван Иванов - Звезды 1.fb2",
+                          "Фантастика/Иванов Иван/Иванов Иван - Звезды 2.fb2"}
+    assert all(n["removed"] and n["into"] == new and n["share"] >= 90 for n in notes.values())
+    assert {d for _s, d in merged} == {lib / new}
+
+
+def test_library_book_someone_reads_is_left_for_a_decision(tmp_path, lib, users, monkeypatch):
+    from fb2parser_core import ownership_hooks
+
+    vol1, vol2 = _paras("Звезды 1", 0, 600), _paras("Звезды 2", 0, 600)
+    read = _book(lib / "Фантастика" / "Иванов Иван" / "Иванов Иван - Звезды 1.fb2", vol1, "Звезды 1")
+    gone = _book(lib / "Фантастика" / "Иванов Иван" / "Иванов Иван - Звезды 2.fb2", vol2, "Звезды 2")
+    scan = tmp_path / "in"
+    _book(scan / "Иванов Иван" / "Звезды. Дилогия.fb2", vol1 + vol2, "Звезды. Дилогия")
+    monkeypatch.setattr(ownership_hooks, "in_use", lambda path: path.name == read.name)
+
+    stats = _svc(tmp_path, lib, scan).synchronize(allowed_folders={str(scan / "Иванов Иван")})
+
+    assert read.exists() and not gone.exists() and stats["library_inside_removed"] == 1
+    notes = {n["path"].rsplit("/", 1)[1]: (n["removed"], n["reason"]) for n in stats["library_inside_notes"]}
+    assert notes == {read.name: (False, "in_use"), gone.name: (True, "")}
+
+
+def test_catalog_knows_which_library_file_someone_reads(lib, users):
+    from opds_catalog import ownership
+    from opds_catalog.models import Book, Catalog, bookshelf
+
+    cat = Catalog.objects.create(cat_name="Иванов Иван", path="Фантастика/Иванов Иван")
+    zipped = Book.objects.create(filename="Иванов Иван - Луна.fb2", path="Фантастика/Иванов Иван/Иванов Иван - Луна.fb2.zip",
+                                 catalog=cat, cat_type=1, format="fb2", docdate="", lang="ru", title="Луна",
+                                 search_title="ЛУНА", annotation="", lang_code=1)
+    Book.objects.create(filename="Иванов Иван - Солнце.fb2", path="Фантастика/Иванов Иван", catalog=cat,
+                        format="fb2", docdate="", lang="ru", title="Солнце", search_title="СОЛНЦЕ",
+                        annotation="", lang_code=1)
+    bookshelf.objects.create(user=users[1], book=zipped)
+    assert ownership.in_use("Фантастика/Иванов Иван/Иванов Иван - Луна.fb2.zip")
+    assert not ownership.in_use("Фантастика/Иванов Иван/Иванов Иван - Солнце.fb2")
+    hooks = ownership.LibraryOwnershipHooks()
+    assert hooks.in_use(lib / "Фантастика" / "Иванов Иван" / "Иванов Иван - Луна.fb2.zip")
+    assert not hooks.in_use(lib / "Фантастика" / "Иванов Иван" / "Иванов Иван - Солнце.fb2")
+
+
+def test_reports_list_library_books_that_went_into_new_ones():
+    from django.template.loader import render_to_string
+    from django.utils import translation
+
+    notes = [{"path": "Фантастика/Иван Иванов/Иван Иванов - Звезды 1.fb2", "into": "Фантастика/Иванов Иван/Звезды.fb2.zip",
+              "share": 100, "removed": True, "reason": ""},
+             {"path": "Фантастика/Иванов Иван/Иванов Иван - Звезды 2.fb2", "into": "Фантастика/Иванов Иван/Звезды.fb2.zip",
+              "share": 98, "removed": False, "reason": "in_use"}]
+    with translation.override("ru"):
+        pages = [render_to_string("fb2parser/sync_status.html", {"state": {"done": True, "library_inside_notes": notes}}),
+                 render_to_string("fb2parser/inbox_run_totals.html", {"r": {"s": {}, "library_inside": notes}})]
+    for page in pages:
+        assert "Книги библиотеки, вошедшие в новые (2)" in page
+        assert "Иван Иванов - Звезды 1.fb2" in page and "Звезды.fb2.zip" in page and "98%" in page
+        assert "её читают — оставлена на месте" in page

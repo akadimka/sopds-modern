@@ -548,7 +548,8 @@ class AutosyncService:
                       result: RunResult) -> List[Dict[str, Any]]:
         """Строки журнала: судьба каждой книги после синхронизации."""
         result.notes = {k: stats.get(k) or [] for k in ("reconciliation_notes", "genre_conflict_notes",
-                                                         "unknown_genre_notes", "text_duplicate_notes")}
+                                                         "unknown_genre_notes", "text_duplicate_notes",
+                                                         "library_inside_notes")}
         moved = {m["source"]: m for m in stats.get("moved_books") or []}
         rows = []
         for item in items:

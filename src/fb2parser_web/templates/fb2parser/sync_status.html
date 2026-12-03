@@ -247,6 +247,12 @@
         {% include "fb2parser/text_duplicates_table.html" with notes=state.text_duplicate_notes %}
     </details>
     {% endif %}
+    {% if state.library_inside_notes %}
+    <details style="margin-top:0.5rem; font-size:0.85rem;"{% if state.library_inside_notes|length < 20 %} open{% endif %}>
+        <summary style="cursor:pointer;">{% trans "Library books that went into the new ones" %} ({{ state.library_inside_notes|length }})</summary>
+        {% include "fb2parser/library_inside_table.html" with notes=state.library_inside_notes %}
+    </details>
+    {% endif %}
     {% if state.genre_unified_notes %}
     <details style="margin-top:0.5rem; font-size:0.85rem;">
         <summary style="cursor:pointer;">{% trans "Series genre unified by majority of volumes" %} ({{ state.genre_unified_notes|length }})</summary>

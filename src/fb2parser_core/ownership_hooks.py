@@ -23,6 +23,7 @@ class OwnershipHooks(Protocol):
     def merge(self, sources: Iterable[Path], target: Path, keep_sources: bool = False) -> None: ...
     def release(self, path: Path, file_exists: Optional[bool] = None) -> None: ...
     def owner_set_key(self, path: Path) -> Tuple[int, ...]: ...
+    def in_use(self, path: Path) -> bool: ...
 
 
 class _NoHooks:
@@ -40,6 +41,9 @@ class _NoHooks:
 
     def owner_set_key(self, path):
         return ()
+
+    def in_use(self, path):
+        return False
 
 
 _hooks: OwnershipHooks = _NoHooks()
@@ -75,3 +79,9 @@ def release(path, file_exists: Optional[bool] = None) -> None:
 def owner_set_key(path) -> Tuple[int, ...]:
     """Набор владельцев файла — компилятор не сливает книги разных наборов."""
     return _hooks.owner_set_key(Path(path))
+
+
+def in_use(path) -> bool:
+    """Книгу кто-то читает (запись на полке, место чтения) — синхронизация
+    не удаляет её сама (docs/text-duplicates-design.md)."""
+    return _hooks.in_use(Path(path))

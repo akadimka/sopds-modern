@@ -243,6 +243,10 @@ class SynchronizationService:
             'genre_conflict_notes': [],
             'moved_books': [],
             'text_duplicate_notes': [],
+            # Книги библиотеки, вошедшие целиком в новую (сборник при томах,
+            # полное издание) — удалены или оставлены, потому что их читают.
+            'library_inside_notes': [],
+            'library_inside_removed': 0,
         }
     
     def _log(self, msg: str):
@@ -549,6 +553,10 @@ class SynchronizationService:
 
             self._update_database(moved_records, _finishing)
 
+            # Step 5b: книги библиотеки, которые целиком вошли в новые
+            # (docs/text-duplicates-design.md, решение пользователя 2026-12-02).
+            self.stats['library_inside_notes'] = self._drop_library_books_inside_new(moved_records, _finishing)
+
             # Step 6: Cleanup empty folders
             _finishing(90, 100, "Очистка пустых папок")
 
@@ -573,6 +581,7 @@ class SynchronizationService:
             self._log(f"  Дубликатов (по БД) найдено и удалено: {self.stats['duplicates_found']}")
             self._log(f"  Одиночных томов удалено по компиляциям: {self.stats.get('compilation_deletions', 0)}")
             self._log(f"  Дублей по тексту удалено: {self.stats.get('duplicates_by_text', 0)}")
+            self._log(f"  Книг библиотеки, вошедших в новые, удалено: {self.stats.get('library_inside_removed', 0)}")
             self._log(f"  Папок удалено: {self.stats['folders_deleted']}")
             self._log(f"  Ошибок: {self.stats['errors']}")
             self._log("=" * 60)
@@ -1151,6 +1160,93 @@ class SynchronizationService:
                 'deleted': deleted,
             })
         self._log(f"  Дублей по тексту: {len(notes)} из {len(candidates)} проверенных")
+        return notes
+
+    def _drop_library_books_inside_new(self, moved_records: List,
+                                       progress_callback: Optional[Callable] = None) -> List[Dict]:
+        """Удалить книги библиотеки, текст которых почти целиком (от 90 %)
+        внутри только что перенесённой книги: пришёл сборник серии, а тома
+        уже лежали; пришло полное издание при неполном. Обратный случай —
+        входящая внутри библиотечной — удаляется ещё до переноса
+        (_drop_text_duplicates).
+
+        Книгу, которую кто-то читает (запись на полке, место чтения —
+        ownership_hooks.in_use), не удаляем: она в отчёте на решение
+        человека. Владельцы и отзывы удалённой переходят к новой книге.
+        Индекс — тот, что обновлён перед проверкой входящих: новых книг в нём
+        ещё нет, книги этой же порции между собой проверены до переноса.
+
+        Возвращает заметки: path (удалённая/оставленная, в библиотеке), into
+        (новая книга), share (% её текста в новой), removed, reason ('' /
+        'in_use' / 'error').
+        """
+        memory = getattr(self, 'memory', None)
+        if memory is None or not moved_records:
+            return []
+        if progress_callback:
+            progress_callback(85, 100, "Дубли по тексту: книги библиотеки внутри новых")
+        new_paths = {Path(r.file_path).as_posix() for r in moved_records}
+        notes: List[Dict] = []
+        handled: set = set()
+        conn = None
+        try:
+            for rec in moved_records:
+                new_rel = Path(rec.file_path).as_posix()
+                new_file = self.library_path / new_rel
+                try:
+                    tp = text_fingerprint.text_print(read_fb2_bytes(new_file))
+                except (OSError, ValueError):
+                    continue
+                if not tp.comparable:
+                    continue
+                for m in memory.text_matches(tp.sample):
+                    if m.path in new_paths or m.path in handled:
+                        continue          # сама новая книга (заменила лежавшую) или уже разобрана
+                    found = text_fingerprint.classify(m.shared, len(tp.sample), m.sampled)
+                    if not found or found[2] < text_fingerprint.INSIDE or found[1] >= text_fingerprint.INSIDE:
+                        continue          # не внутри новой; «тот же текст» входящая не дошла бы до переноса
+                    old_file = self.library_path / m.path
+                    if not long_path(old_file).exists():
+                        continue
+                    handled.add(m.path)
+                    note = {'path': m.path, 'into': new_rel, 'share': round(found[2] * 100),
+                            'removed': False, 'reason': ''}
+                    notes.append(note)
+                    if ownership_hooks.in_use(old_file):
+                        note['reason'] = 'in_use'
+                        self._log(f"  ⚠ ВНУТРИ НОВОЙ, НО ЕЁ ЧИТАЮТ — оставлена: {m.path} (в {new_rel})")
+                        continue
+                    try:
+                        os.unlink(long_path(str(old_file)))
+                    except OSError as e:
+                        note['reason'] = 'error'
+                        self.stats['errors'] += 1
+                        self._log(f"  ✗ Не удалось удалить {m.path}: {e}")
+                        continue
+                    ownership_hooks.merge([old_file], new_file)
+                    if conn is None and self.db_path.exists():
+                        conn = sqlite3.connect(str(self.db_path))
+                    if conn is not None:
+                        conn.execute("DELETE FROM books WHERE file_path IN (?, ?)",
+                                     (m.path, m.path.replace('/', os.sep)))
+                    note['removed'] = True
+                    self.stats['library_inside_removed'] = self.stats.get('library_inside_removed', 0) + 1
+                    self._log(f"  🗑️  ВОШЛА В НОВУЮ ({note['share']}%): {m.path} → {new_rel}")
+                    folder = old_file.parent
+                    while folder != self.library_path and folder.parent != self.library_path:
+                        try:
+                            folder.rmdir()
+                        except OSError:
+                            break
+                        folder = folder.parent
+            if conn is not None:
+                conn.commit()
+        finally:
+            if conn is not None:
+                conn.close()
+        if notes:
+            self._log(f"  Книг библиотеки внутри новых: {len(notes)}, удалено: "
+                      f"{sum(n['removed'] for n in notes)}")
         return notes
 
     def _genres_manager(self):

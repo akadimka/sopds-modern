@@ -24,6 +24,11 @@
         {% include "fb2parser/text_duplicates_table.html" with notes=r.text_duplicates %}
     </details></li>
     {% endif %}
+    {% if r.library_inside %}
+    <li><details><summary style="cursor:pointer;">{% trans "Library books that went into the new ones" %} ({{ r.library_inside|length }})</summary>
+        {% include "fb2parser/library_inside_table.html" with notes=r.library_inside %}
+    </details></li>
+    {% endif %}
     {% if r.has_details and r.s.compiled or r.s.compile_failed or r.s.compile_error %}
     <li>📦 {% trans "Compilation:" %} {% trans "compilations built or updated:" %} {{ r.s.compiled|default:0 }}{% if r.s.compile_failed %}, {% trans "failed:" %} {{ r.s.compile_failed }}{% endif %}{% if r.s.compile_error %} — <span style="color:#c0392b;">{% trans "compilation crashed, it will be redone on the next run" %}</span>{% endif %}</li>
     {% endif %}

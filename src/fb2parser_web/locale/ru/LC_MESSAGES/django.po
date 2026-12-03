@@ -2267,3 +2267,18 @@ msgstr "входит в"
 
 msgid "of them the same text under another name or inside a library book:"
 msgstr "из них тот же текст под другим именем или внутри книги библиотеки:"
+
+msgid "Library books that went into the new ones"
+msgstr "Книги библиотеки, вошедшие в новые"
+
+msgid "The text of these library books is almost entirely inside a book that has just arrived (a series compilation, a fuller edition), so they were deleted; owners and reviews went to the new book. Books someone is reading were left in place — decide on them yourself."
+msgstr "Текст этих книг библиотеки почти целиком внутри только что пришедшей книги (сборник серии, более полное издание), поэтому они удалены; владельцы и отзывы перешли к новой книге. Книги, которые кто-то читает, оставлены на месте — решите по ним сами."
+
+msgid "Library book"
+msgstr "Книга библиотеки"
+
+msgid "Went into"
+msgstr "Вошла в"
+
+msgid "someone is reading it — left in place"
+msgstr "её читают — оставлена на месте"

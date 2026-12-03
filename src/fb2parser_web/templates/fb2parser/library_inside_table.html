@@ -1,0 +1,22 @@
+{% load i18n %}{# Книги библиотеки, вошедшие в новые (docs/text-duplicates-design.md); notes — SynchronizationService._drop_library_books_inside_new #}
+<div style="font-size:0.78rem; margin-top:0.3rem;">
+    {% trans "The text of these library books is almost entirely inside a book that has just arrived (a series compilation, a fuller edition), so they were deleted; owners and reviews went to the new book. Books someone is reading were left in place — decide on them yourself." %}
+</div>
+<table class="unstriped" style="font-size:0.78rem; margin-top:0.3rem;">
+    <thead>
+        <tr>
+            <th>{% trans "Library book" %}</th>
+            <th>{% trans "Went into" %}</th>
+            <th>{% trans "Text" %}</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for note in notes %}
+        <tr>
+            <td style="overflow-wrap:anywhere;">{{ note.path }}{% if note.reason == "in_use" %}<div style="color:#c0392b;">{% trans "someone is reading it — left in place" %}</div>{% elif note.reason == "error" %}<div style="color:#c0392b;">{% trans "could not be deleted — left in place" %}</div>{% endif %}</td>
+            <td style="overflow-wrap:anywhere;">{{ note.into }}</td>
+            <td style="white-space:nowrap;">{{ note.share }}%</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>

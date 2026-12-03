@@ -78,6 +78,12 @@ def _books_at(rel: str):
         Q(cat_type=CAT_NORMAL, path__in=variants, filename=name) | (~Q(cat_type=CAT_NORMAL) & Q(path__in=rel_variants)))
 
 
+def in_use(rel: str) -> bool:
+    """У книги-файла `rel` есть записи на полке (место чтения)."""
+    from .models import bookshelf
+    return bookshelf.objects.filter(book__in=_books_at(rel)).exists()
+
+
 def admin_user() -> Optional[User]:
     """Владелец «по умолчанию» — первый активный суперпользователь."""
     return User.objects.filter(is_superuser=True, is_active=True).order_by("id").first()
@@ -395,3 +401,11 @@ class LibraryOwnershipHooks:
     def owner_set_key(self, path) -> tuple[int, ...]:
         rel = self._rel(path)
         return (self._safe("owner_set_key", owner_set_key, rel) or ()) if rel is not None else ()
+
+    def in_use(self, path) -> bool:
+        """Не удалось проверить (база занята, сбой) — считаем, что читают."""
+        rel = self._rel(path)
+        if rel is None:
+            return False
+        used = self._safe("in_use", in_use, rel)
+        return True if used is None else used
