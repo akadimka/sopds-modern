@@ -71,6 +71,7 @@ class BatchReport:
     status: str
     books: int = 0
     decisions: List[UnitDecision] = field(default_factory=list)
+    codes: Dict[str, List[str]] = field(default_factory=dict)   # файл → коды жанров из книги
 
     @property
     def auto_books(self) -> int:
@@ -129,6 +130,10 @@ class AutosyncJournal:
                 conn.execute("ALTER TABLE autosync_runs ADD COLUMN announced INTEGER DEFAULT 0")
             except sqlite3.OperationalError:
                 pass
+            try:  # коды жанров книги — для «Входящих» без чтения файлов (2026-12-04)
+                conn.execute("ALTER TABLE autosync_books ADD COLUMN codes TEXT")
+            except sqlite3.OperationalError:
+                pass
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.db_path, timeout=30)
@@ -143,10 +148,11 @@ class AutosyncJournal:
         with self._connect() as conn:
             conn.executemany(
                 "INSERT INTO autosync_books(run_id, batch, source, library_path, author, series, title, genre, "
-                "outcome, blocker, share, signals) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "outcome, blocker, share, signals, codes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [(run_id, r.get("batch", ""), r.get("source", ""), r.get("library_path", ""), r.get("author", ""),
                   r.get("series", ""), r.get("title", ""), r.get("genre") or "", r["outcome"],
-                  r.get("blocker", ""), r.get("share", 0.0), json.dumps(r.get("signals", {}), ensure_ascii=False))
+                  r.get("blocker", ""), r.get("share", 0.0), json.dumps(r.get("signals", {}), ensure_ascii=False),
+                  json.dumps(r.get("codes") or [], ensure_ascii=False))
                  for r in rows])
 
     def finish_run(self, run_id: int, status: str, summary: Dict[str, Any]) -> None:
@@ -270,17 +276,6 @@ class InboxBatch:
     @property
     def books(self) -> int:
         return sum(len(u.files) for u in self.units)
-
-
-def _file_codes(root: Path, files: List[str]) -> List[str]:
-    """Коды жанров из заголовков файлов (не прочитался — пропускаем)."""
-    seen: Counter = Counter()
-    for rel in files:
-        try:
-            seen.update(dict.fromkeys(read_evidence(root / rel).codes, 1))
-        except Exception:
-            continue
-    return [c for c, _n in seen.most_common()]
 
 
 def _signals_json(d: UnitDecision) -> Dict[str, float]:
@@ -417,6 +412,7 @@ class AutosyncService:
                 r.status = STATUS_NO_RECORDS
                 continue
             r.decisions = voter.decide_batch(books)
+            r.codes = {b.file_path: b.codes for b in books}
         return reports
 
     # ---------- запуск ----------
@@ -465,7 +461,7 @@ class AutosyncService:
                 for f in d.files:
                     rows.append({"batch": r.name, "source": f, "author": d.author, "series": d.series,
                                  "genre": d.genre, "outcome": outcome, "blocker": d.blocker,
-                                 "share": d.share, "signals": _signals_json(d)})
+                                 "share": d.share, "signals": _signals_json(d), "codes": r.codes.get(f, [])})
         return rows
 
     def _make_assigner(self, root: Path, decided_by: str):
@@ -489,7 +485,7 @@ class AutosyncService:
                 for f in d.files:
                     items.append({"batch": r.name, "source": f, "author": d.author, "series": d.series,
                                   "genre": d.genre, "blocker": d.blocker, "share": d.share,
-                                  "signals": _signals_json(d), "decided": d.auto})
+                                  "signals": _signals_json(d), "codes": r.codes.get(f, []), "decided": d.auto})
                 if d.auto and d.genre:
                     by_genre[d.genre].extend(d.files)
                     batches_to_sync.add(r.path)
@@ -595,6 +591,10 @@ class AutosyncService:
             return []
         root = Path(folder).resolve()
         units: Dict[tuple, InboxUnit] = {}
+        # Коды жанров — из журнала (записаны при разборе), а не из файлов:
+        # чтение 1 500 файлов папки наблюдения занимало ~90 с на каждое
+        # открытие «Входящих» и каждое решение по порции (2026-12-04).
+        codes_seen: Dict[tuple, Counter] = defaultdict(Counter)
         for row in self.journal.books(run["id"]):
             if row["outcome"] not in (OUTCOME_PENDING, OUTCOME_KEPT):
                 continue
@@ -607,10 +607,11 @@ class AutosyncService:
                                               genre=row["genre"], share=row["share"] or 0.0,
                                               blocker=row["blocker"], signals=json.loads(row["signals"] or "{}"))
             unit.files.append(row["source"])
+            codes_seen[key].update(dict.fromkeys(json.loads(row.get("codes") or "[]"), 1))
         batches: Dict[str, InboxBatch] = {}
-        for unit in units.values():
+        for key, unit in units.items():
             unit.files.sort()
-            unit.codes = _file_codes(root, unit.files)
+            unit.codes = [c for c, _n in codes_seen[key].most_common()]
             batches.setdefault(unit.batch, InboxBatch(unit.batch)).units.append(unit)
         for b in batches.values():
             b.units.sort(key=lambda u: (-len(u.files), u.author, u.series))

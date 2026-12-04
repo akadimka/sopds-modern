@@ -240,8 +240,14 @@ def test_inbox_page_and_decide_view(tmp_path, monkeypatch, client, settings):
     monkeypatch.setattr(bridge, "get_autosync_service", lambda: svc)
     client.force_login(User.objects.create_superuser("staff", password="Kx7#vQ2!mLp9"))
 
-    page = client.get(reverse("fb2parser:inbox")).content.decode("utf-8")
-    unit = svc.inbox()[0].units[0]
+    # Коды жанров — из журнала запуска, файлы при открытии «Входящих» не
+    # читаются (2026-12-04: 1 541 файл папки наблюдения — ~90 с на каждое
+    # открытие страницы и каждое решение по порции)
+    import fb2parser_core.library_memory as library_memory
+    with monkeypatch.context() as m:
+        m.setattr(library_memory, "read_head_text", lambda path: pytest.fail(f"read {path}"))
+        page = client.get(reverse("fb2parser:inbox")).content.decode("utf-8")
+        unit = svc.inbox()[0].units[0]
     assert "Чужая порция" in page and f'name="unit_{unit.uid}"' in page
     assert unit.codes == ["unknown_code"]                    # что сказала сама книга
     assert "<code>unknown_code</code>" in page
