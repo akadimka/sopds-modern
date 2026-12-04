@@ -14,11 +14,18 @@ Author Normalizer Extended - PASS 3, 5, 6 functions for CSV regeneration
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Dict, List, Optional
 
 from .logger import Logger
 from .name_normalizer import AuthorName
 from .settings_manager import SettingsManager
+
+
+@lru_cache(maxsize=4096)
+def _word_re(name: str) -> re.Pattern:
+    """Имя целым словом: «Бирюк» не срабатывает внутри «Бирюков»."""
+    return re.compile(r'(?<![\w])' + re.escape(name) + r'(?![\w])')
 
 
 @dataclass
@@ -292,11 +299,9 @@ class AuthorNormalizer:
                 if pattern in replacement and replacement in result:
                     continue
                 # Используем границы слов чтобы «Бирюк» не срабатывал внутри «Бирюков»
-                result = _re.sub(
-                    r'(?<![\w])' + _re.escape(pattern) + r'(?![\w])',
-                    replacement,
-                    result
-                )
+                if pattern not in result:
+                    continue          # без вхождения подстроки замены нет
+                result = _word_re(pattern).sub(replacement, result)
             return result
 
         return self._apply_to_each_author(author, _convert_single)

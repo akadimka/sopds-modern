@@ -37,6 +37,10 @@ class Block:
         return f'Block("{self.text}", type={self.block_type}, delim={self.delimiter!r})'
 
 
+# Разобранные шаблоны: строка шаблона → блоки (tokenize_pattern).
+_PATTERN_BLOCKS: Dict[str, List[Dict]] = {}
+
+
 class BlockLevelPatternMatcher:
     """Match filename against patterns using block-level structural comparison."""
     
@@ -69,6 +73,17 @@ class BlockLevelPatternMatcher:
             self.known_author_names.update(n.lower() for n in female_names)
     
     def tokenize_filename(self, filename: str) -> List[Block]:
+        # find_best_pattern_match сравнивает одно имя с каждым шаблоном
+        # (около 80): разбор имени — один раз на имя, а не на шаблон.
+        # Блоки дальше только читаются.
+        last = self.__dict__.get('_last_filename_blocks')
+        if last is not None and last[0] == filename:
+            return last[1]
+        blocks = self._tokenize_filename(filename)
+        self._last_filename_blocks = (filename, blocks)
+        return blocks
+
+    def _tokenize_filename(self, filename: str) -> List[Block]:
         """Break filename into structural blocks.
         
         Splits on delimiters according to unified principle:
@@ -239,6 +254,16 @@ class BlockLevelPatternMatcher:
         return blocks
     
     def tokenize_pattern(self, pattern: str) -> List[Dict]:
+        # Шаблоны одни и те же для всех файлов (и экземпляров: pass2_filename
+        # создаёт свой на каждое имя): разбор каждого — один раз на процесс
+        # (650 тыс. разборов на Test2). Разбор зависит только от строки
+        # шаблона; результат дальше только читается.
+        blocks = _PATTERN_BLOCKS.get(pattern)
+        if blocks is None:
+            blocks = _PATTERN_BLOCKS[pattern] = self._tokenize_pattern(pattern)
+        return blocks
+
+    def _tokenize_pattern(self, pattern: str) -> List[Dict]:
         """Break pattern into structural block types.
         
         Uses same unified delimiter logic as tokenize_filename.

@@ -187,6 +187,53 @@ def read_fb2_bytes(path: Path) -> bytes:
     return raw
 
 
+_DESCRIPTION_END_BYTES_RE = re.compile(rb'</(?:[\w.-]+:)?description\s*>')
+_DESCRIPTION_CHUNK = 256 * 1024
+
+
+def _read_until_description_end(stream) -> bytes:
+    data = stream.read(_DESCRIPTION_CHUNK)
+    searched_from = 0
+    while not _DESCRIPTION_END_BYTES_RE.search(data, searched_from):
+        chunk = stream.read(4 * _DESCRIPTION_CHUNK)
+        if not chunk:
+            break
+        # тег может разрезаться границей куска — перекрытие в 64 байта
+        searched_from = max(0, len(data) - 64)
+        data += chunk
+    return data
+
+
+def read_fb2_description(path: Path) -> bytes:
+    """Начало XML FB2 до </description> включительно (может быть чуть
+    дальше); нет такого тега — весь XML. Те же байты, что начало
+    read_fb2_bytes (архив — по тем же правилам, при ошибке — сами байты
+    файла), но без текста книги: заголовок — несколько килобайт, текст —
+    мегабайты, а разбор метаданных всё равно останавливается на
+    </description> (полный разбор Test2 читал 42 ГБ)."""
+    with open(long_path(Path(path)), 'rb') as f:
+        if f.read(2) != b'PK':
+            f.seek(0)
+            return _read_until_description_end(f)
+        try:
+            f.seek(0)
+            with zipfile.ZipFile(f) as zf:
+                names = zf.namelist()
+                fb2_name = next(
+                    (n for n in names if n.lower().endswith('.fb2')),
+                    names[0] if names else None,
+                )
+                if fb2_name:
+                    if zf.getinfo(fb2_name).file_size > MAX_FB2_UNCOMPRESSED_SIZE:
+                        raise ValueError(f"'{fb2_name}' in {Path(path).name}: looks like a zip bomb")
+                    with zf.open(fb2_name) as member:
+                        return _read_until_description_end(member)
+        except Exception:
+            pass
+        f.seek(0)
+        return f.read()
+
+
 def write_fb2_bytes(path: Path, xml_bytes: bytes) -> None:
     """Записать XML обратно в файл с сохранением формата (zip или plain).
 

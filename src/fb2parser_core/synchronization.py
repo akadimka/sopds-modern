@@ -37,7 +37,7 @@ from .fb2_utils import (
     write_fb2_bytes,
 )
 from .fb2_utils import has_fb2_files as _has_fb2_util
-from .library_memory import is_book_file
+from .library_memory import is_book_file, read_many
 from .logger import Logger
 from .path_safety import is_within
 from .regen_csv import RegenCSVService
@@ -1084,6 +1084,7 @@ class SynchronizationService:
         match (путь в библиотеке или во входящих), in_library, share (% текста
         входящей в найденной), deleted.
         """
+        self._incoming_prints = {}          # id(запись) → отпечаток; только этого запуска
         memory = getattr(self, 'memory', None)
         if memory is None:
             return []
@@ -1103,15 +1104,16 @@ class SynchronizationService:
             return []
         self._log(f"  Индекс: {idx['total']} книг, перечитано {idx['updated']}")
 
+        # Отпечатки входящих — сразу всех, по процессу на ядро (read_many);
+        # они же нужны после переноса (_drop_library_books_inside_new) —
+        # там файл второй раз не читается.
+        todo = [rec for rec in records
+                if rec.file_path in folder_structure and rec.file_path not in hold and rec.file_path not in fuller]
         candidates = []
-        for rec in records:
-            path = rec.file_path
-            if path not in folder_structure or path in hold or path in fuller:
+        for rec, (_ev, tp) in zip(todo, read_many(self.last_scan_path, [rec.file_path for rec in todo])):
+            if tp is None:
                 continue
-            try:
-                tp = text_fingerprint.text_print(read_fb2_bytes(self.last_scan_path / path))
-            except (OSError, ValueError):
-                continue
+            self._incoming_prints[id(rec)] = tp
             if tp.comparable:
                 candidates.append((rec, tp))
         candidates.sort(key=lambda c: -c[1].paras)
@@ -1188,15 +1190,20 @@ class SynchronizationService:
         new_paths = {Path(r.file_path).as_posix() for r in moved_records}
         notes: List[Dict] = []
         handled: set = set()
+        known_prints = getattr(self, '_incoming_prints', None) or {}
         conn = None
         try:
             for rec in moved_records:
                 new_rel = Path(rec.file_path).as_posix()
                 new_file = self.library_path / new_rel
-                try:
-                    tp = text_fingerprint.text_print(read_fb2_bytes(new_file))
-                except (OSError, ValueError):
-                    continue
+                # Отпечаток, посчитанный до переноса: перенос, теги и сжатие
+                # абзацы текста не меняют.
+                tp = known_prints.get(id(rec))
+                if tp is None:
+                    try:
+                        tp = text_fingerprint.text_print(read_fb2_bytes(new_file))
+                    except (OSError, ValueError):
+                        continue
                 if not tp.comparable:
                     continue
                 for m in memory.text_matches(tp.sample):

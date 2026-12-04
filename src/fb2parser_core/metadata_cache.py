@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -110,12 +111,13 @@ class MetadataCache:
                     cached_at REAL
                 )
             ''')
-            # Миграция: добавить content_hash если его нет (старая БД)
-            try:
-                conn.execute("ALTER TABLE file_metadata ADD COLUMN content_hash TEXT")
-                conn.commit()
-            except sqlite3.OperationalError:
-                pass  # Колонка уже существует
+            # Миграция: добавить content_hash и size, если их нет (старая БД)
+            for column in ("content_hash TEXT", "size INTEGER"):
+                try:
+                    conn.execute(f"ALTER TABLE file_metadata ADD COLUMN {column}")
+                    conn.commit()
+                except sqlite3.OperationalError:
+                    pass  # Колонка уже существует
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS cache_meta (
                     key TEXT PRIMARY KEY,
@@ -148,51 +150,82 @@ class MetadataCache:
 
         Returns (metadata_dict, content_hash) or (None, '') on miss/error.
         content_hash — SHA-256 первых 256 КБ содержимого (для поиска дубликатов).
+
+        Файл не изменился — тот же путь, время изменения и размер. Раньше
+        сверялся ещё MD5 всего файла: попадание в кэш читало файл целиком
+        (полный разбор Test2 — 42 ГБ чтения ради проверки кэша). Время
+        изменения после записи в fb2parser нигде не восстанавливается.
         """
         if self._disabled:
             return None, ''
         try:
             stat = long_path(file_path).stat()
-            current_mtime = stat.st_mtime
 
             with self._connect() as conn:
                 row = conn.execute(
-                    "SELECT metadata, file_hash, content_hash FROM file_metadata WHERE file_path = ? AND mtime = ?",
-                    (str(file_path), current_mtime)
+                    "SELECT metadata, content_hash FROM file_metadata "
+                    "WHERE file_path = ? AND mtime = ? AND size = ?",
+                    (str(file_path), stat.st_mtime, stat.st_size)
                 ).fetchone()
 
                 if row:
-                    metadata_json, cached_hash, content_hash = row
-                    if self._calculate_hash(file_path) == cached_hash:
-                        return json.loads(metadata_json), (content_hash or '')
+                    metadata_json, content_hash = row
+                    return json.loads(metadata_json), (content_hash or '')
         except (OSError, json.JSONDecodeError, sqlite3.Error):
             pass
         return None, ''
 
+    def _write(self, rows) -> None:
+        with self._connect() as conn:
+            conn.executemany(
+                """INSERT OR REPLACE INTO file_metadata
+                   (file_path, file_hash, content_hash, mtime, size, metadata, cached_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""", rows)
+            conn.commit()
+
+    @contextmanager
+    def batch(self):
+        """Записи cache_metadata внутри блока — одной транзакцией в конце:
+        воркеры Pass 1 писали по транзакции на файл и ждали друг друга на
+        блокировке записи SQLite (холодный разбор Test2 — десятки секунд)."""
+        self._pending = []
+        try:
+            yield self
+        finally:
+            rows, self._pending = self._pending, None
+            if rows and not self._disabled:
+                try:
+                    self._write(rows)
+                except sqlite3.Error:
+                    pass   # некритично: файлы перечитаются при следующем запуске
+
     def cache_metadata(self, file_path: Path, metadata: Dict[str, Any]) -> str:
         """Store metadata in cache.
 
-        Returns content_hash (SHA-256 первых 256 КБ) для записи в BookRecord.
-        Вычисляет MD5 и SHA-256 за один read_fb2_bytes вызов.
+        Returns content_hash (SHA-256 первых 256 КБ XML) для записи в BookRecord.
+        Читается только начало файла; архив (PK) — распаковывается, как в
+        read_fb2_bytes. MD5 всего файла больше не считается: попадание в кэш
+        проверяется по времени изменения и размеру (get_cached_metadata).
         """
         content_hash = ''
         try:
             from .fb2_utils import read_fb2_bytes
             stat = long_path(file_path).stat()
-            raw = read_fb2_bytes(file_path)
-            file_hash = hashlib.md5(raw).hexdigest()
-            content_hash = hashlib.sha256(raw[:_CONTENT_HASH_BYTES]).hexdigest()
+            with open(long_path(file_path), 'rb') as f:
+                head = f.read(_CONTENT_HASH_BYTES)
+            if head[:2] == b'PK':
+                head = read_fb2_bytes(file_path)[:_CONTENT_HASH_BYTES]
+            file_hash = ''
+            content_hash = hashlib.sha256(head).hexdigest()
 
             if not self._disabled:
-                with self._connect() as conn:
-                    conn.execute(
-                        """INSERT OR REPLACE INTO file_metadata
-                           (file_path, file_hash, content_hash, mtime, metadata, cached_at)
-                           VALUES (?, ?, ?, ?, ?, ?)""",
-                        (str(file_path), file_hash, content_hash, stat.st_mtime,
-                         json.dumps(metadata), datetime.now().timestamp())
-                    )
-                    conn.commit()
+                row = (str(file_path), file_hash, content_hash, stat.st_mtime, stat.st_size,
+                       json.dumps(metadata), datetime.now().timestamp())
+                pending = getattr(self, '_pending', None)
+                if pending is not None:
+                    pending.append(row)
+                else:
+                    self._write([row])
         except (OSError, sqlite3.Error):
             # Блокировка/повреждение БД при параллельной записи — некритично,
             # файл будет перечитан при следующем запуске. content_hash уже
@@ -200,14 +233,3 @@ class MetadataCache:
             # код всё равно получает его для поиска дубликатов.
             pass
         return content_hash
-
-    def _calculate_hash(self, file_path: Path) -> str:
-        """Calculate MD5 hash of raw file bytes for cache validity check."""
-        hash_obj = hashlib.md5()
-        try:
-            with open(long_path(file_path), 'rb') as f:
-                for chunk in iter(lambda: f.read(4096), b""):
-                    hash_obj.update(chunk)
-            return hash_obj.hexdigest()
-        except OSError:
-            return ""

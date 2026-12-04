@@ -36,7 +36,7 @@ import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from . import text_fingerprint
 from .fb2_utils import (
@@ -168,6 +168,36 @@ def read_evidence_and_print(path: Path) -> Tuple[Evidence, Optional[text_fingerp
     if not _TITLE_INFO_END_RE.search(head):            # как read_fb2_head (баг №136)
         head = raw[:TITLE_INFO_SCAN_LIMIT]
     return extract_evidence(_decode(head)), text_fingerprint.text_print(raw)
+
+
+# Меньше стольких файлов — читаем в своём процессе: запуск процессов дороже.
+PARALLEL_MIN_FILES = 40
+
+
+def _read_one(path: str) -> Tuple[Evidence, Optional[text_fingerprint.TextPrint]]:
+    return read_evidence_and_print(Path(path))
+
+
+def read_many(root: Path, rels: List[str]) -> Iterator[Tuple[Evidence, Optional[text_fingerprint.TextPrint]]]:
+    """read_evidence_and_print для каждого файла, в порядке rels. Отпечаток —
+    работа процессора (~0,1 с на книгу, чтение с диска — доли этого), поэтому
+    при многих файлах — по процессу на ядро: первое построение индекса
+    библиотеки (23 тыс. книг) так идёт в несколько раз быстрее.
+    Процессы не запускаются — читаем по одному, как раньше."""
+    workers = min(os.cpu_count() or 1, 8)
+    pool = None
+    if len(rels) >= PARALLEL_MIN_FILES and workers >= 2:
+        try:
+            from concurrent.futures import ProcessPoolExecutor
+            pool = ProcessPoolExecutor(max_workers=workers)
+        except (OSError, RuntimeError, ImportError, NotImplementedError) as e:
+            _log.warning("library_memory: параллельное чтение недоступно (%s), читаю по одному", e)
+    if pool is None:
+        for rel in rels:
+            yield read_evidence_and_print(root / rel)
+        return
+    with pool:
+        yield from pool.map(_read_one, [str(root / rel) for rel in rels], chunksize=8)
 
 
 @dataclass(frozen=True)
@@ -311,10 +341,9 @@ class LibraryMemory:
         todo = [p for p, sm in files.items()
                 if known.get(p) != sm or printed.get(p) != (*sm, version)]
         rows, prints = [], []
-        for i, rel in enumerate(todo):
+        for i, (rel, (ev, tp)) in enumerate(zip(todo, read_many(root, todo))):
             if progress and i % 200 == 0:
                 progress(i, len(todo))
-            ev, tp = read_evidence_and_print(root / rel)
             genre, author, series = parse_library_path(rel)
             size, mtime = files[rel]
             rows.append((rel, size, mtime, ev.fingerprint, genre, author, _SEP.join(series), _SEP.join(ev.pubseq)))
