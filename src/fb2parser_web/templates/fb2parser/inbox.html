@@ -161,6 +161,17 @@
                         <td>
                             {{ u.blocker_text }}
                             {% if u.blocker_detail %}<div style="font-size:0.8rem;">{{ u.blocker_detail }}</div>{% endif %}
+                            {% for n in u.reconcile %}
+                            <div style="font-size:0.8rem; margin-top:0.3rem; overflow-wrap:anywhere;">
+                                {% blocktrans with lib=n.existing_file_path author=n.existing_author %}Already in the library: {{ lib }} ({{ author }}){% endblocktrans %}
+                                <button type="button" class="button secondary tiny" style="margin:0.2rem 0 0;"
+                                        hx-get="{% url 'fb2parser:inbox_reconcile' %}?file={{ n.incoming_file_path|urlencode }}&amp;slot={{ forloop.parentloop.parentloop.counter }}"
+                                        hx-target="next .inbox-reconcile-slot" hx-swap="innerHTML">
+                                    🔍 {% trans "Compare and decide" %}
+                                </button>
+                                <div class="inbox-reconcile-slot"></div>
+                            </div>
+                            {% endfor %}
                             {% if u.genre %}<div style="color:var(--text-muted); font-size:0.8rem;">{% blocktrans with genre=u.genre %}suggested: {{ genre }}{% endblocktrans %} ({% widthratio u.share 1 100 %}%)</div>{% endif %}
                         </td>
                         <td>

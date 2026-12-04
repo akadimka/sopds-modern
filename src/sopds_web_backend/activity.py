@@ -115,6 +115,7 @@ ACTIONS = {
     "library_compiled": Action(SITE, _lazy("Compiled series")),
     "library_compressed": Action(SITE, _lazy("Compressed the library")),
     "genre_assigned": Action(SITE, _lazy("Assigned a genre to books")),
+    "inbox_reconciled": Action(SITE, _lazy("Resolved an author check in the Inbox")),
     "files_deleted": Action(SITE, _lazy("Deleted files")),
     "genres_edited": Action(SITE, _lazy("Changed the genre list")),
     "alias_merged": Action(SITE, _lazy("Merged author spellings")),
@@ -179,6 +180,10 @@ DETAIL_TEXTS = {
         "month": _lazy("books a month"),
         "rate": _lazy("too many books in a row"),
     },
+    "decision": {
+        "delete": _lazy("the incoming book deleted"),
+        "move": _lazy("the incoming book moved into the library"),
+    },
     "trigger": {
         "schedule_run": _lazy("schedule"),
         "manual": _lazy("by hand"),
@@ -214,6 +219,8 @@ DETAIL_LABELS = {
     "trigger": _lazy("Started by"),
     "rating": _lazy("Rating"),
     "minutes": _lazy("Minutes"),
+    "decision": _lazy("Decision"),
+    "book": _lazy("Book"),
 }
 
 _SECRET_WORDS = ("password", "passwd", "token", "code", "secret", "cookie", "session", "key")

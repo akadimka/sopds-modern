@@ -1,0 +1,77 @@
+{% load i18n %}{% comment %}
+«Сверка автора» во «Входящих» (views.inbox_reconcile): сравнение пришедшей
+книги с книгой библиотеки и кнопки решения — до решения человек видит, что
+это за книги и что именно произойдёт. result — итог действия.
+{% endcomment %}
+<div class="inbox-reconcile" style="margin-top:0.4rem; padding:0.5rem 0.6rem; border:1px solid var(--border-color, #ccc); border-radius:4px; font-size:0.82rem;">
+{% if result %}
+    {% if result == "deleted" %}🗑️ {% blocktrans with file=file %}Deleted from the watch folder: {{ file }}{% endblocktrans %}
+    {% elif result == "busy" %}<span style="color:#e67e22;">{% trans "Another synchronization is running right now — try again in a few minutes." %}</span>
+    {% else %}{% trans "This book is no longer waiting for an author check." %}{% endif %}
+{% elif not info %}
+    {% trans "This book is no longer waiting for an author check." %}
+{% else %}
+    <table class="unstriped" style="font-size:0.8rem; margin:0 0 0.4rem;">
+        <thead><tr><th></th><th>{% trans "Incoming book" %}</th><th>{% trans "Book in the library" %}</th></tr></thead>
+        <tbody>
+            <tr><th>{% trans "Author" %}</th><td>{{ info.incoming.author }}</td><td>{{ info.library.author }}</td></tr>
+            <tr><th>{% trans "File" %}</th>
+                <td style="overflow-wrap:anywhere;">{{ info.incoming.path }}</td>
+                <td style="overflow-wrap:anywhere;">{{ info.library.path }}{% if not info.library.exists %} <span style="color:#c0392b;">({% trans "not found in the library" %})</span>{% endif %}</td></tr>
+            <tr><th>{% trans "Text size" %}</th>
+                <td>{% blocktrans with chars=info.incoming.text_chars|floatformat:"g" paras=info.incoming.paras %}{{ chars }} characters, {{ paras }} paragraphs{% endblocktrans %} ({{ info.incoming.file_bytes|filesizeformat }})</td>
+                <td>{% if info.library.exists %}{% blocktrans with chars=info.library.text_chars|floatformat:"g" paras=info.library.paras %}{{ chars }} characters, {{ paras }} paragraphs{% endblocktrans %} ({{ info.library.file_bytes|filesizeformat }}){% else %}—{% endif %}</td></tr>
+            {% if info.library.exists %}
+            <tr><th>{% trans "Common text" %}</th>
+                <td>{% blocktrans with p=info.incoming_in_library %}{{ p }}% of it is in the library book{% endblocktrans %}</td>
+                <td>{% blocktrans with p=info.library_in_incoming %}{{ p }}% of it is in the incoming book{% endblocktrans %}</td></tr>
+            {% endif %}
+        </tbody>
+    </table>
+    <div style="margin-bottom:0.4rem;"><strong>
+        {% if info.verdict == "same" %}{% trans "Verdict: the same book — the incoming one is a duplicate." %}
+        {% elif info.verdict == "incoming_inside" %}{% trans "Verdict: the incoming book is part of the library book — it is a duplicate." %}
+        {% elif info.verdict == "library_inside" %}{% trans "Verdict: the library book is part of the incoming one — the incoming book is fuller." %}
+        {% else %}{% trans "Verdict: different books with the same series and title." %}{% endif %}
+    </strong></div>
+
+    {% if info.verdict == "same" or info.verdict == "incoming_inside" %}
+        {% blocktrans asvar confirm_delete with file=info.incoming.path lib=info.library.path %}Delete the incoming book {{ file }} from the watch folder? The library book {{ lib }} stays as it is.{% endblocktrans %}
+    {% else %}
+        {% blocktrans asvar confirm_delete with file=info.incoming.path %}The comparison shows these are different books. Delete the incoming book {{ file }} from the watch folder anyway? It cannot be undone.{% endblocktrans %}
+    {% endif %}
+    <button type="button" class="button alert tiny" style="margin:0 0.3rem 0 0;"
+            hx-post="{% url 'fb2parser:inbox_reconcile' %}" hx-vals='{"action": "delete", "file": "{{ file|escapejs }}"}'
+            hx-target="closest .inbox-reconcile" hx-swap="outerHTML" hx-confirm="{{ confirm_delete }}">
+        🗑️ {% trans "Delete the incoming book" %}
+    </button>
+
+    {% if info.verdict == "different" or info.verdict == "library_inside" %}
+        {% if not genre %}
+            <span style="color:var(--text-muted);">{% trans "The book has no genre: choose one in the row and synchronize the batch." %}</span>
+        {% else %}
+        {% if info.verdict == "library_inside" %}
+            {% if info.library.in_use %}
+                {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Move the incoming book into the library ({{ target }})? The library book {{ lib }} is being read by someone, so it stays: the library will have both.{% endblocktrans %}
+            {% else %}
+                {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Replace the library book with the incoming one? The incoming book is moved into the library ({{ target }}); the library book {{ lib }} is deleted as included in it, its owners are transferred to the new book.{% endblocktrans %}
+            {% endif %}
+        {% else %}
+            {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Move the incoming book into the library as a separate book ({{ target }})? The library book {{ lib }} stays: they are different books.{% endblocktrans %}
+        {% endif %}
+        <button type="button" class="button tiny" style="margin:0 0.3rem 0 0;"
+                hx-post="{% url 'fb2parser:inbox_reconcile' %}" hx-vals='{"action": "move", "file": "{{ file|escapejs }}", "slot": "{{ slot }}"}'
+                hx-target="#inbox-status-{{ slot }}" hx-swap="outerHTML" hx-confirm="{{ confirm_move }}">
+            {% if info.verdict == "library_inside" and not info.library.in_use %}⇄ {% trans "Replace the library book with the incoming one" %}{% else %}➜ {% trans "Move as a separate book" %}{% endif %}
+        </button>
+        <div style="color:var(--text-muted); margin-top:0.3rem;">
+            {% blocktrans with target=genre|add:"/"|add:info.note.incoming_author %}Destination: {{ target }}{% endblocktrans %}{% if info.note.series %} / {{ info.note.series }}{% endif %}
+            {% if info.target_author_exists %}— {% trans "the author's folder already exists" %}{% else %}— {% trans "a new author folder" %}{% endif %}
+        </div>
+        {% endif %}
+    {% else %}
+        <span style="color:var(--text-muted);">{% trans "Moving it is pointless: the synchronization would delete it as a duplicate." %}</span>
+    {% endif %}
+    <div style="color:var(--text-muted); margin-top:0.3rem;">{% trans "To decide later, just leave the book: it stays in the watch folder." %}</div>
+{% endif %}
+</div>

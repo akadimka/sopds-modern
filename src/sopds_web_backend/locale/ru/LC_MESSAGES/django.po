@@ -2677,6 +2677,21 @@ msgstr ""
 "только учётные записи, привязавшие Telegram в профиле. Chat id "
 "суперпользователя выше тоже получает оповещения."
 
+msgid "Resolved an author check in the Inbox"
+msgstr "Решение сверки автора во «Входящих»"
+
+msgid "the incoming book deleted"
+msgstr "пришедшая книга удалена"
+
+msgid "the incoming book moved into the library"
+msgstr "пришедшая книга перенесена в библиотеку"
+
+msgid "Decision"
+msgstr "Решение"
+
+msgid "Book"
+msgstr "Книга"
+
 #~ msgid "Search books by author"
 #~ msgstr "Поиск книг по автору"
 

@@ -653,3 +653,20 @@ def test_background_text_index_build_is_a_system_event(tmp_path, monkeypatch):
     [event] = ActivityEvent.objects.all()
     assert (event.action, event.category, event.channel) == ("library_index_built", "system", "system")
     assert event.details["totals"] == ["books: 1", "read: 1"]
+
+
+def test_inbox_author_check_decision_is_recorded():
+    """«Сверка автора» во «Входящих» (кнопки — tests/integration/fb2parser_core/
+    test_inbox_reconcile.py): решение и книга — по-русски, без путей."""
+    from django.test import RequestFactory
+    from django.utils import translation
+    admin = User.objects.create_superuser("admin", password=PASSWORD + "Aa1")
+    request = RequestFactory().post("/fb2parser/inbox/reconcile/")
+    request.user, request.session = admin, {}
+    activity.record(request, "inbox_reconciled", decision="delete", book="Дойл - Маракотова бездна.fb2")
+    event = activity.decorate(ActivityEvent.objects.get(action="inbox_reconciled"))
+    assert event.user == admin and event.ok
+    with translation.override("ru"):
+        assert str(event.action_text) == "Решение сверки автора во «Входящих»"
+        rows = {str(k): str(v) for k, v in activity.detail_rows(event)}
+        assert rows == {"Решение": "пришедшая книга удалена", "Книга": "Дойл - Маракотова бездна.fb2"}

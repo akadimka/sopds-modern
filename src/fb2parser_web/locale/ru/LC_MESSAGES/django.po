@@ -2361,3 +2361,104 @@ msgid ""
 msgstr ""
 "Дубли по тексту не проверялись: индекс библиотеки строился в фоне. "
 "Перенесённые книги проверятся, когда он будет построен."
+
+msgid "This book is no longer waiting for an author check."
+msgstr "Эта книга больше не ждёт сверки автора."
+
+msgid "The book has no genre: choose one in the row and synchronize the batch."
+msgstr "У книги нет жанра: выберите его в строке и синхронизируйте порцию."
+
+#, python-format
+msgid "Deleted from the watch folder: %(file)s"
+msgstr "Удалено из папки наблюдения: %(file)s"
+
+msgid "Incoming book"
+msgstr "Пришедшая книга"
+
+msgid "Book in the library"
+msgstr "Книга в библиотеке"
+
+msgid "not found in the library"
+msgstr "в библиотеке не найдена"
+
+msgid "Text size"
+msgstr "Размер текста"
+
+#, python-format
+msgid "%(chars)s characters, %(paras)s paragraphs"
+msgstr "%(chars)s знаков, абзацев: %(paras)s"
+
+msgid "Common text"
+msgstr "Общий текст"
+
+#, python-format
+msgid "%(p)s%% of it is in the library book"
+msgstr "%(p)s%% её текста есть в библиотечной"
+
+#, python-format
+msgid "%(p)s%% of it is in the incoming book"
+msgstr "%(p)s%% её текста есть в пришедшей"
+
+msgid "Verdict: the same book — the incoming one is a duplicate."
+msgstr "Вывод: та же книга — пришедшая является дублем."
+
+msgid "Verdict: the incoming book is part of the library book — it is a duplicate."
+msgstr "Вывод: пришедшая книга целиком входит в библиотечную — это дубль."
+
+msgid "Verdict: the library book is part of the incoming one — the incoming book is fuller."
+msgstr "Вывод: библиотечная книга входит в пришедшую — пришедшая полнее."
+
+msgid "Verdict: different books with the same series and title."
+msgstr "Вывод: разные книги с одинаковыми серией и названием."
+
+#, python-format
+msgid "Delete the incoming book %(file)s from the watch folder? The library book %(lib)s stays as it is."
+msgstr "Удалить пришедшую книгу %(file)s из папки наблюдения? Книга библиотеки %(lib)s останется как есть."
+
+#, python-format
+msgid "The comparison shows these are different books. Delete the incoming book %(file)s from the watch folder anyway? It cannot be undone."
+msgstr "Сравнение показывает, что это разные книги. Всё равно удалить пришедшую книгу %(file)s из папки наблюдения? Отменить это нельзя."
+
+msgid "Delete the incoming book"
+msgstr "Удалить пришедшую"
+
+#, python-format
+msgid "Move the incoming book into the library (%(target)s)? The library book %(lib)s is being read by someone, so it stays: the library will have both."
+msgstr "Перенести пришедшую книгу в библиотеку (%(target)s)? Книгу библиотеки %(lib)s сейчас кто-то читает, поэтому она останется: в библиотеке будут обе."
+
+#, python-format
+msgid "Replace the library book with the incoming one? The incoming book is moved into the library (%(target)s); the library book %(lib)s is deleted as included in it, its owners are transferred to the new book."
+msgstr "Заменить книгу библиотеки пришедшей? Пришедшая книга переносится в библиотеку (%(target)s), книга библиотеки %(lib)s удаляется как вошедшая в неё, её владельцы переходят к новой книге."
+
+#, python-format
+msgid "Move the incoming book into the library as a separate book (%(target)s)? The library book %(lib)s stays: they are different books."
+msgstr "Перенести пришедшую книгу в библиотеку отдельной книгой (%(target)s)? Книга библиотеки %(lib)s останется: это разные книги."
+
+msgid "Replace the library book with the incoming one"
+msgstr "Заменить библиотечную пришедшей"
+
+msgid "Move as a separate book"
+msgstr "Перенести отдельной книгой"
+
+#, python-format
+msgid "Destination: %(target)s"
+msgstr "Куда: %(target)s"
+
+msgid "the author's folder already exists"
+msgstr "папка автора уже есть"
+
+msgid "a new author folder"
+msgstr "новая папка автора"
+
+msgid "Moving it is pointless: the synchronization would delete it as a duplicate."
+msgstr "Переносить бессмысленно: синхронизация удалит её как дубль."
+
+msgid "To decide later, just leave the book: it stays in the watch folder."
+msgstr "Чтобы решить позже, просто оставьте книгу: она останется в папке наблюдения."
+
+#, python-format
+msgid "Already in the library: %(lib)s (%(author)s)"
+msgstr "В библиотеке уже есть: %(lib)s (%(author)s)"
+
+msgid "Compare and decide"
+msgstr "Сравнить и решить"

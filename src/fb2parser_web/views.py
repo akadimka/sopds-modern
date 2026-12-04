@@ -4091,7 +4091,7 @@ def inbox(request):
     ))
 
 
-def _run_inbox_thread(kind, batch=None, choices=None):
+def _run_inbox_thread(kind, batch=None, choices=None, only=None):
     from django import db
 
     from .fb2parser_bridge import get_autosync_service
@@ -4104,7 +4104,8 @@ def _run_inbox_thread(kind, batch=None, choices=None):
             inbox_job.update(current=msg, log=log[-50:])
 
         svc = get_autosync_service()
-        res = svc.run(progress=progress) if kind == "run" else svc.decide(batch, choices or {}, progress=progress)
+        res = (svc.run(progress=progress) if kind == "run"
+               else svc.decide(batch, choices or {}, progress=progress, only=only))
         inbox_job.update(done=True, running=False, status=res.status, error=res.error, mode=res.mode,
                          moved=len(res.moved), pending=res.pending, kept=res.kept, removed=res.removed)
     except Exception as exc:
@@ -4151,6 +4152,67 @@ def inbox_decide(request):
         return _render_job("fb2parser/inbox_status.html", {"done": True, "status": "busy"},
                            slot=slot if slot.isdigit() else "")
     threading.Thread(target=_run_inbox_thread, args=("decide", batch, choices), daemon=True).start()
+    return _render_inbox_status(inbox_job.get(), slot)
+
+
+def _reconcile_unit(svc, rel):
+    """Единица «Входящих» с этой книгой на «сверке автора» — (порция,
+    единица, путь книги в точности как в единице)."""
+    want = rel.replace("\\", "/")
+    for b in svc.inbox():
+        for u in b.units:
+            for f in u.files if u.blocker == "sync_kept" else ():
+                if f.replace("\\", "/") == want:
+                    return b, u, f
+    return None, None, None
+
+
+@superuser_required
+@require_http_methods(["GET", "POST"])
+def inbox_reconcile(request):
+    """«Сверка автора» во «Входящих»: GET — сравнение пришедшей книги с книгой
+    библиотеки (что показать до решения), POST action=delete — удалить
+    пришедшую, action=move — перенести её в библиотеку отдельной книгой
+    (синхронизация с жанром единицы, только эта книга)."""
+    from .fb2parser_bridge import get_autosync_service
+    svc = get_autosync_service()
+    data = request.GET if request.method == "GET" else request.POST
+    rel, slot = data.get("file", ""), data.get("slot", "")
+    slot = slot if slot.isdigit() else ""
+    if request.method == "GET":
+        info = svc.reconcile_info(rel)
+        _batch, unit, _f = _reconcile_unit(svc, rel) if info else (None, None, None)
+        return render(request, "fb2parser/inbox_reconcile.html", {
+            "info": info, "file": rel, "slot": slot,
+            "genre": (unit.genre if unit else "") or (info["note"].get("genre") if info else ""),
+        })
+
+    action = request.POST.get("action", "")
+    if action not in ("delete", "move"):
+        from django.http import HttpResponseBadRequest
+        return HttpResponseBadRequest("unknown action")
+    state = inbox_job.get()
+    if state.get("running"):
+        return render(request, "fb2parser/inbox_reconcile.html", {"result": "busy", "file": rel})
+    from sopds_web_backend import activity
+    if action == "delete":
+        ok = svc.reconcile_delete(rel)
+        if ok:
+            activity.record(request, "inbox_reconciled", decision="delete", book=os.path.basename(rel))
+        return render(request, "fb2parser/inbox_reconcile.html",
+                      {"result": "deleted" if ok else "gone", "file": rel})
+    batch, unit, source = _reconcile_unit(svc, rel)
+    genre = unit.genre if unit else ""
+    if unit is None or not genre or not svc.reconcile_allow_move(rel):
+        return _render_job("fb2parser/inbox_status.html", {
+            "done": True, "status": "error",
+            "error": _("This book is no longer waiting for an author check.") if unit is None or genre
+            else _("The book has no genre: choose one in the row and synchronize the batch.")}, slot=slot)
+    if not inbox_job.try_start(kind="decide", batch=batch.name, current=rel):
+        return _render_job("fb2parser/inbox_status.html", {"done": True, "status": "busy"}, slot=slot)
+    activity.record(request, "inbox_reconciled", decision="move", book=os.path.basename(rel), genre=genre)
+    threading.Thread(target=_run_inbox_thread, args=("decide", batch.name, {unit.uid: genre}, [source]),
+                     daemon=True).start()
     return _render_inbox_status(inbox_job.get(), slot)
 
 

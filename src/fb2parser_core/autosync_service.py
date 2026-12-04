@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from .genre_voting import BookEvidence, GenreVoter, UnitDecision
 from .library_memory import (
@@ -235,6 +235,23 @@ class AutosyncJournal:
                         break
         return out
 
+    def reconciliation_notes(self) -> Dict[str, Dict[str, Any]]:
+        """Заметки «сверка автора» (reconciliation_notes синхронизации) из
+        хранимых запусков: путь входящей (через «/») → заметка, у одной книги —
+        из самого свежего запуска."""
+        out: Dict[str, Dict[str, Any]] = {}
+        with self._connect() as conn:
+            for (summary,) in conn.execute("SELECT summary FROM autosync_runs WHERE summary IS NOT NULL "
+                                           "ORDER BY id DESC"):
+                try:
+                    notes = (json.loads(summary).get("notes") or {}).get("reconciliation_notes") or []
+                except (ValueError, AttributeError):
+                    continue
+                for n in notes:
+                    if n.get("incoming_file_path"):
+                        out.setdefault(_slash(n["incoming_file_path"]), n)
+        return out
+
     def last_run(self, modes: Optional[tuple] = None) -> Optional[Dict[str, Any]]:
         sql, args = "SELECT * FROM autosync_runs", ()
         if modes:
@@ -260,6 +277,9 @@ class InboxUnit:
     # коды <genre> из файлов единицы (чаще встречающиеся — первыми): видно, что
     # сказала сама книга, прежде чем решала память библиотеки
     codes: List[str] = field(default_factory=list)
+    # «сверка автора»: заметки синхронизации по файлам единицы (с какой книгой
+    # библиотеки конфликт) — во «Входящих» по ним кнопки решения
+    reconcile: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def uid(self) -> str:
@@ -609,9 +629,12 @@ class AutosyncService:
             unit.files.append(row["source"])
             codes_seen[key].update(dict.fromkeys(json.loads(row.get("codes") or "[]"), 1))
         batches: Dict[str, InboxBatch] = {}
+        reconcile = self.journal.reconciliation_notes() if units else {}
         for key, unit in units.items():
             unit.files.sort()
             unit.codes = [c for c, _n in codes_seen[key].most_common()]
+            if unit.blocker == "sync_kept":
+                unit.reconcile = [reconcile[_slash(f)] for f in unit.files if _slash(f) in reconcile]
             batches.setdefault(unit.batch, InboxBatch(unit.batch)).units.append(unit)
         for b in batches.values():
             b.units.sort(key=lambda u: (-len(u.files), u.author, u.series))
@@ -640,6 +663,79 @@ class AutosyncService:
             b["units"].sort(key=lambda u: (u["genre"], u["author"], u["series"]))
         return sorted(batches.values(), key=lambda b: b["batch"].lower())
 
+    def _watch_file(self, rel: str) -> Optional[Path]:
+        """Файл папки наблюдения по пути из формы — только внутри неё."""
+        folder = self.cfg["watch_folder"]
+        if not folder or not rel:
+            return None
+        root = Path(folder).resolve()
+        path = (root / rel).resolve()
+        if path == root or root not in path.parents or not path.is_file():
+            return None
+        return path
+
+    def reconcile_info(self, rel: str) -> Optional[Dict[str, Any]]:
+        """Сравнение книги на «сверке автора» с книгой библиотеки — что
+        показать человеку до решения. None — заметки нет или файла уже нет."""
+        from . import ownership_hooks
+        from .text_fingerprint import classify
+        note = self.journal.reconciliation_notes().get(_slash(rel))
+        incoming = self._watch_file(rel)
+        if note is None or incoming is None:
+            return None
+        library = Path(self.settings.get_library_path() or "")
+        lib_path = library / _slash(note.get("existing_file_path") or "")
+        if not lib_path.exists() and lib_path.suffix.lower() == ".fb2":
+            lib_path = lib_path.with_name(lib_path.name + ".zip")   # в БД — путь до сжатия
+        info: Dict[str, Any] = {
+            "file": rel, "batch": Path(_slash(rel)).parts[0], "note": note,
+            "incoming": {"path": _slash(rel), "author": note.get("incoming_author") or ""},
+            "library": {"path": _slash(os.path.relpath(lib_path, library)) if lib_path.exists() else
+                        _slash(note.get("existing_file_path") or ""),
+                        "author": note.get("existing_author") or "", "exists": lib_path.exists()},
+            "verdict": RECONCILE_DIFFERENT, "incoming_in_library": 0, "library_in_incoming": 0,
+        }
+        a = _book_facts(incoming)
+        info["incoming"].update(text_chars=a["text_chars"], paras=a["print"].paras, file_bytes=a["file_bytes"])
+        if lib_path.exists():
+            b = _book_facts(lib_path)
+            info["library"].update(text_chars=b["text_chars"], paras=b["print"].paras, file_bytes=b["file_bytes"],
+                                   in_use=ownership_hooks.in_use(lib_path))
+            shared = len(a["print"].sample & b["print"].sample)
+            found = classify(shared, len(a["print"].sample), len(b["print"].sample))
+            if a["print"].sample and b["print"].sample:
+                info["incoming_in_library"] = round(100 * shared / len(a["print"].sample))
+                info["library_in_incoming"] = round(100 * shared / len(b["print"].sample))
+            if found and found[0] == "same":
+                info["verdict"] = RECONCILE_SAME
+            elif found and found[0] == "inside":
+                info["verdict"] = RECONCILE_INCOMING_INSIDE if found[1] >= found[2] else RECONCILE_LIBRARY_INSIDE
+        # куда ляжет при переносе: жанр / автор (существующая папка — с тем же
+        # написанием, что подберёт синхронизация) / серия
+        genre, author, series = note.get("genre") or "", note.get("incoming_author") or "", note.get("series") or ""
+        info["target"] = "/".join(x for x in (genre, author, series) if x)
+        info["target_author_exists"] = bool(genre and author and (library / genre / author).is_dir())
+        return info
+
+    def reconcile_delete(self, rel: str) -> bool:
+        """Удалить книгу на «сверке автора» из папки наблюдения."""
+        path = self._watch_file(rel)
+        if path is None or _slash(rel) not in self.journal.reconciliation_notes():
+            return False
+        path.unlink()
+        return True
+
+    def reconcile_allow_move(self, rel: str) -> bool:
+        """Разрешить перенос: синхронизация больше не держит эту книгу на
+        сверке и переносит её как отдельную (решение по порции — следом)."""
+        from .synchronization import _add_to_reconciliation_skip_set
+        note = self.journal.reconciliation_notes().get(_slash(rel))
+        if self._watch_file(rel) is None or note is None:
+            return False
+        # ключ — путь в точности как у синхронизации (record.file_path)
+        _add_to_reconciliation_skip_set(note["incoming_file_path"])
+        return True
+
     def decide_all(self, batch: str, genre: str,
                    progress: Optional[Callable[[str], None]] = None) -> RunResult:
         """Один жанр всей порции (кнопка в Telegram, «Применить ко всем»)."""
@@ -649,10 +745,12 @@ class AutosyncService:
         return self.decide(batch, {u.uid: genre for u in current.units}, progress)
 
     def decide(self, batch: str, choices: Dict[str, str],
-               progress: Optional[Callable[[str], None]] = None) -> RunResult:
+               progress: Optional[Callable[[str], None]] = None,
+               only: Optional[Iterable[str]] = None) -> RunResult:
         """Решения человека по порции из «Входящих»: {id единицы: жанр}.
         Выбранные единицы получают жанр и синхронизируются; остальные книги
-        порции остаются на месте."""
+        порции остаются на месте. only — только эти книги единиц (кнопка
+        «сверки автора» решает одну книгу)."""
         result = RunResult(MODE_MANUAL, RUN_DONE)
         inbox = {b.name: b for b in self.inbox()}
         if batch not in inbox:
@@ -661,7 +759,8 @@ class AutosyncService:
         root = Path(self.cfg["watch_folder"]).resolve()
         units = {u.uid: u for u in inbox[batch].units}
         chosen = {uid: g for uid, g in choices.items() if g and uid in units}
-        if not chosen:
+        only = set(only) if only is not None else None
+        if not chosen or (only is not None and not any(f in only for uid in chosen for f in units[uid].files)):
             result.status, result.error = RUN_ERROR, "не выбран ни один жанр"
             return result
         try:
@@ -671,10 +770,11 @@ class AutosyncService:
                 items: List[Dict[str, Any]] = []
                 for uid, genre in chosen.items():
                     u = units[uid]
-                    by_genre[genre].extend(u.files)
+                    files = [f for f in u.files if only is None or f in only]
+                    by_genre[genre].extend(files)
                     items += [{"batch": batch, "source": f, "author": u.author, "series": u.series, "genre": genre,
                                "blocker": "", "share": u.share, "signals": u.signals, "decided": True}
-                              for f in u.files]
+                              for f in files]
                 decided = {i["source"] for i in items}
                 batch_dir = root / batch
                 hold = {os.path.relpath(os.path.join(d, n), root)
@@ -695,6 +795,28 @@ class AutosyncService:
         except SyncBusy as busy:
             result.status, result.error = RUN_BUSY, f"синхронизацию сейчас выполняет: {busy.owner}"
         return result
+
+
+def _slash(path: str) -> str:
+    return path.replace("\\", "/")
+
+
+# ---------- «Входящие»: сверка автора (2026-12-04) ----------
+# Книга оставлена синхронизацией на «сверку автора»: в библиотеке та же серия
+# и название, но другой состав авторов, а текст не совпал (совпавший удаляет
+# сама синхронизация). Человек решает во «Входящих», видя сравнение.
+
+RECONCILE_SAME = "same"                    # та же книга
+RECONCILE_INCOMING_INSIDE = "incoming_inside"  # пришедшая внутри библиотечной
+RECONCILE_LIBRARY_INSIDE = "library_inside"    # библиотечная внутри пришедшей
+RECONCILE_DIFFERENT = "different"          # разные книги
+
+
+def _book_facts(path: Path) -> Dict[str, Any]:
+    from .fb2_utils import fb2_body_text, read_fb2_bytes
+    from .text_fingerprint import text_print
+    raw = read_fb2_bytes(path)
+    return {"print": text_print(raw), "text_chars": len(fb2_body_text(raw)), "file_bytes": path.stat().st_size}
 
 
 def _author_names(author: str) -> List[str]:

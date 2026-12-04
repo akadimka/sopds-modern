@@ -30,6 +30,7 @@ urlpatterns = [
     path("inbox/run/",          views.inbox_run,       name="inbox_run"),
     path("inbox/decide/",       views.inbox_decide,    name="inbox_decide"),
     path("inbox/status/",       views.inbox_status,    name="inbox_status"),
+    path("inbox/reconcile/",    views.inbox_reconcile, name="inbox_reconcile"),
     path("normalize/",         views.normalize,        name="normalize"),
     path("normalize/setup/",   views.normalize_setup,  name="normalize_setup"),
     path("normalize/clear-filter/", views.normalize_clear_filter, name="normalize_clear_filter"),
