@@ -100,3 +100,47 @@ def test_annotation_found_on_reread(tmp_path, override_config):
         opdsScanner().scan_all()
     book = Book.objects.get()
     assert "О книге 0" in book.annotation and book.annotation_checked
+
+
+def _zip_books(root, n):
+    import zipfile
+    zips = []
+    for i in range(n):
+        z = root / "Фантастика" / "Петров Иван" / f"Книга {i}.fb2.zip"
+        z.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.writestr(f"Книга {i}.fb2", _FB2.format(title=f"Книга {i}", ann=f"<annotation><p>О книге {i}</p></annotation>"))
+        zips.append(z)
+    return zips
+
+
+@pytest.mark.django_db
+def test_rescan_of_unchanged_archives_does_not_query_per_archive(tmp_path, override_config):
+    """Библиотека в .fb2.zip (основной сервер, зеркало): неизменившийся архив
+    пропускается без своих запросов (opdsdb.arc_skip на каждый — раньше);
+    изменившийся пересканируется, новый — добавляется."""
+    import zipfile
+
+    opdsdb.clear_all()
+    zips = _zip_books(tmp_path, 30)
+    with override_config(SOPDS_ROOT_LIB=str(tmp_path), SOPDS_ZIPSCAN=True, SOPDS_DELETE_LOGICAL=True):
+        first = opdsScanner()
+        first.scan_all()
+        assert first.books_added == 30
+        Book.objects.update(avail=0)
+        scanner = opdsScanner()
+        with CaptureQueriesContext(connection) as ctx:
+            scanner.scan_all()
+        assert (scanner.arch_skipped, scanner.books_added, scanner.books_deleted) == (30, 0, 0)
+        assert Book.objects.filter(avail=2).count() == 30
+        assert len(ctx.captured_queries) < 30
+
+        with zipfile.ZipFile(zips[0], "a") as zf:                  # архив изменился — размер другой
+            zf.writestr("Ещё одна.fb2", _FB2.format(title="Ещё одна", ann=""))
+        zips[1].unlink()                                           # архив пропал
+        _zip_books(tmp_path / "Новое", 1)                          # новый архив
+        scanner = opdsScanner()
+        scanner.scan_all()
+    assert scanner.arch_skipped == 28 and scanner.arch_scanned == 2
+    assert scanner.books_added == 2 and scanner.books_deleted == 1
+    assert Book.objects.filter(avail=2).count() == 31

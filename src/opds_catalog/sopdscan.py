@@ -15,7 +15,6 @@ from opds_catalog import inpx_parser, opdsdb
 from opds_catalog.models import Book
 from opds_catalog.sopds_config import sopds_cfg as config
 
-
 # Книга известна каталогу и не изменилась (opdsScanner._existing_book).
 _UNCHANGED = object()
 
@@ -46,6 +45,10 @@ class opdsScanner:
         # (opdsdb.known_books), и найденные на диске — avail=2 порциями.
         self._known = None
         self._found = []
+        # Полный скан: архивы каталога и книги по пути архива — для пропуска
+        # неизменившихся zip без запросов (_arc_skip).
+        self._archives = None
+        self._ids_by_path = None
         # Настройки, нужные на каждую книгу, — один раз на обход (scan_path):
         # каждое обращение к config проверяет время изменения двух файлов
         # настроек, а книг десятки тысяч.
@@ -167,6 +170,24 @@ class opdsScanner:
             opdsdb.mark_found(self._found)
             self._found = []
 
+    def _arc_skip(self, rel_file, zsize) -> int:
+        """Как opdsdb.arc_skip: архив не изменился (размер тот же) — его книги
+        помечаются найденными (пачкой, _flush_found), сканировать не надо;
+        возвращает число книг (0 — сканировать). При полном скане — по
+        словарям known_archives/book_ids_by_path, без запросов."""
+        if self._archives is None:
+            return opdsdb.arc_skip(rel_file, zsize)
+        size = self._archives.get(opdsdb.cat_key(rel_file))
+        if size is opdsdb.AMBIGUOUS:
+            return opdsdb.arc_skip(rel_file, zsize)
+        if size is None or size != zsize:
+            return 0                     # архива нет в каталоге или он изменился
+        ids = self._ids_by_path.get(rel_file) or []
+        self._found.extend(ids)
+        if len(self._found) >= opdsdb.MARK_FOUND_CHUNK:
+            self._flush_found()
+        return len(ids)
+
     def _existing_book(self, name, rel_path, file_size):
         """Книга каталога для файла: None — новая; _UNCHANGED — известна и
         перечитывать нечего (только пометка «найдена»); иначе — запись Book.
@@ -195,10 +216,12 @@ class opdsScanner:
 
         opdsdb.avail_check_prepare()
         self._known = opdsdb.known_books()
+        self._archives = opdsdb.known_archives()
+        self._ids_by_path = opdsdb.book_ids_by_path()
         try:
             self.scan_path(config.SOPDS_ROOT_LIB)
         finally:
-            self._known = None
+            self._known = self._archives = self._ids_by_path = None
 
         guard = opdsdb.deletion_guard(config.SOPDS_ROOT_LIB)
         if guard:
@@ -308,7 +331,7 @@ class opdsScanner:
         self.logger.debug(f"Full file path: {file}")
         rel_file = os.path.relpath(file, self._root_and_extensions()[0])
         zsize = os.path.getsize(file)
-        if opdsdb.arc_skip(rel_file, zsize):
+        if self._arc_skip(rel_file, zsize):
             self.arch_skipped += 1
             self.logger.info(f"Skip ZIP archive {rel_file}. Already scanned.")
         else:

@@ -466,6 +466,33 @@ def known_books() -> dict:
     return known
 
 
+def known_archives() -> dict:
+    """Каталоги каталога одним запросом — для arc_skip при полном скане:
+    (cat_name, path) → cat_size, как их ищет findcat. Ключ с несколькими
+    записями — AMBIGUOUS: такой архив скан проверяет через arc_skip, как раньше."""
+    known: dict = {}
+    for name, path, size in Catalog.objects.values_list("cat_name", "path", "cat_size").iterator():
+        key = (name, path)
+        known[key] = AMBIGUOUS if key in known else size
+    return known
+
+
+AMBIGUOUS = object()
+
+
+def cat_key(cat_name: str) -> tuple:
+    """Ключ каталога, как его ищет findcat."""
+    return os.path.split(cat_name)[1][:SIZE_CAT_CATNAME], cat_name[:SIZE_CAT_PATH]
+
+
+def book_ids_by_path() -> dict:
+    """path → id книг с этим путём (у книг из архива path — путь архива)."""
+    by_path: dict = {}
+    for pk, path in Book.objects.values_list("id", "path").iterator():
+        by_path.setdefault(path, []).append(pk)
+    return by_path
+
+
 MARK_FOUND_CHUNK = 500
 
 
