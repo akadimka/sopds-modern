@@ -25,6 +25,7 @@ from .genre_voting import BookEvidence, GenreVoter, UnitDecision
 from .library_memory import (
     _SEP,
     LibraryMemory,
+    index_progress_text,
     is_book_file,
     parse_library_path,
     read_evidence,
@@ -286,6 +287,14 @@ def _signals_json(d: UnitDecision) -> Dict[str, float]:
     return {f"{k}:{g}": round(w, 2) for (k, g), w in d.signals.items()}
 
 
+def _index_progress(progress: Optional[Callable[[str], None]]):
+    """Прогресс индекса библиотеки (refresh) — строкой в статус задачи:
+    первое построение идёт часами, и порция не должна молча «синхронизироваться»."""
+    if progress is None:
+        return None
+    return lambda done, total: progress(index_progress_text(done, total))
+
+
 class AutosyncService:
     def __init__(self, config_path: str, memory: LibraryMemory, genres_manager,
                  now: Callable[[], float] = time.time,
@@ -347,7 +356,7 @@ class AutosyncService:
     def build_voter(self, progress: Optional[Callable[[str], None]] = None) -> GenreVoter:
         library = self.settings.get_library_path()
         if library and os.path.isdir(library):
-            stats = self.memory.refresh(library)
+            stats = self.memory.refresh(library, progress=_index_progress(progress))
             if progress:
                 progress(f"Память библиотеки: {stats['total']} книг, обновлено {stats['updated']}, "
                          f"удалено {stats['removed']}")
@@ -667,7 +676,8 @@ class AutosyncService:
                         for d, _s, names in os.walk(batch_dir) for n in names if is_book_file(n)} - decided
                 library = self.settings.get_library_path()
                 if library and os.path.isdir(library):
-                    self.memory.refresh(library)       # «дополнили серии / новые» — относительно текущей библиотеки
+                    # «дополнили серии / новые» — относительно текущей библиотеки
+                    self.memory.refresh(library, progress=_index_progress(progress))
                 known = self.memory.known_series_and_authors()
                 stats, failed = self._assign_and_sync(root, by_genre, hold, {str(batch_dir)}, "user", progress)
                 rows = self._outcome_rows(root, items, stats, failed, result)

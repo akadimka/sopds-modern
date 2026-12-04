@@ -37,7 +37,7 @@ from .fb2_utils import (
     write_fb2_bytes,
 )
 from .fb2_utils import has_fb2_files as _has_fb2_util
-from .library_memory import is_book_file, read_many
+from .library_memory import index_progress_text, is_book_file, read_many
 from .logger import Logger
 from .path_safety import is_within
 from .regen_csv import RegenCSVService
@@ -1095,7 +1095,7 @@ class SynchronizationService:
 
         def _index_progress(done, total):
             if progress_callback and total:
-                progress_callback(48, 100, f"Дубли по тексту: индекс библиотеки {done}/{total}")
+                progress_callback(48, 100, f"Дубли по тексту: {index_progress_text(done, total)}")
 
         try:
             idx = memory.refresh(self.library_path, progress=_index_progress)

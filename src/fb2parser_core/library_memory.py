@@ -32,6 +32,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -168,6 +169,32 @@ def read_evidence_and_print(path: Path) -> Tuple[Evidence, Optional[text_fingerp
     if not _TITLE_INFO_END_RE.search(head):            # как read_fb2_head (баг №136)
         head = raw[:TITLE_INFO_SCAN_LIMIT]
     return extract_evidence(_decode(head)), text_fingerprint.text_print(raw)
+
+
+# Индекс пишется порциями: не больше стольких книг или секунд между записями.
+# Прерванное построение (перезапуск служб, обновление, сбой) теряет только
+# последнюю порцию и продолжается с того же места — todo считается по
+# размеру, mtime и версии отпечатка (на основном сервере первое построение —
+# часы: docs/text-duplicates-design.md).
+INDEX_CHUNK_BOOKS = 500
+INDEX_CHUNK_SECONDS = 60
+# Прогресс refresh() — каждые столько книг или секунд.
+PROGRESS_BOOKS = 200
+PROGRESS_SECONDS = 5
+# Столько книг перечитывать — это первое построение (или новая версия
+# отпечатка): в прогрессе — предупреждение, что это надолго.
+LONG_INDEX_BOOKS = 2000
+
+
+INDEX_PROGRESS_PREFIX = "Индекс библиотеки"
+
+
+def index_progress_text(done: int, total: int) -> str:
+    """Строка прогресса индекса для статуса задачи и журнала."""
+    text = f"{INDEX_PROGRESS_PREFIX}: {done:,} из {total:,}".replace(",", " ")
+    if total >= LONG_INDEX_BOOKS and done < total:
+        text += " — читается вся библиотека, первое построение может занять часы"
+    return text
 
 
 # Меньше стольких файлов — читаем в своём процессе: запуск процессов дороже.
@@ -340,31 +367,55 @@ class LibraryMemory:
         gone_prints = [p for p in printed if p not in files]
         todo = [p for p, sm in files.items()
                 if known.get(p) != sm or printed.get(p) != (*sm, version)]
-        rows, prints = [], []
-        for i, (rel, (ev, tp)) in enumerate(zip(todo, read_many(root, todo))):
-            if progress and i % 200 == 0:
-                progress(i, len(todo))
-            genre, author, series = parse_library_path(rel)
-            size, mtime = files[rel]
-            rows.append((rel, size, mtime, ev.fingerprint, genre, author, _SEP.join(series), _SEP.join(ev.pubseq)))
-            prints.append((rel, size, mtime, tp))
+        if gone or gone_prints:
+            with self._write_lock, self._connect() as conn:
+                conn.executemany("DELETE FROM books WHERE path = ?", [(p,) for p in gone])
+                for rel in gone_prints:
+                    self._drop_print(conn, rel)
+        total = len(todo)
+        if progress and total:
+            progress(0, total)
+        rows: list = []
+        prints: list = []
+        written = 0
+        last_write = last_progress = time.monotonic()
+        try:
+            for done, (rel, (ev, tp)) in enumerate(zip(todo, read_many(root, todo)), 1):
+                genre, author, series = parse_library_path(rel)
+                size, mtime = files[rel]
+                rows.append((rel, size, mtime, ev.fingerprint, genre, author, _SEP.join(series), _SEP.join(ev.pubseq)))
+                prints.append((rel, size, mtime, tp))
+                now = time.monotonic()
+                if len(rows) >= INDEX_CHUNK_BOOKS or now - last_write >= INDEX_CHUNK_SECONDS:
+                    self._write_index(rows, prints, version)
+                    written += len(rows)
+                    rows, prints, last_write = [], [], now
+                if progress and done < total and (done % PROGRESS_BOOKS == 0 or now - last_progress >= PROGRESS_SECONDS):
+                    progress(done, total)
+                    last_progress = now
+        finally:
+            # Прочитанное до сбоя — тоже в индекс: следующий запуск его не перечитает.
+            if rows:
+                self._write_index(rows, prints, version)
+                written += len(rows)
+        if progress and total:
+            progress(total, total)
+        return {"total": len(files), "updated": written, "removed": len(set(gone) | set(gone_prints))}
+
+    def _write_index(self, rows: list, prints: list, version: int) -> None:
+        """Порция индекса — одной транзакцией: строки books и отпечатки."""
         with self._write_lock, self._connect() as conn:
-            conn.executemany("DELETE FROM books WHERE path = ?", [(p,) for p in gone])
             conn.executemany(
                 "INSERT OR REPLACE INTO books(path, size, mtime, fingerprint, genre, author, series, pubseq) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
-            for rel in gone_prints + [p[0] for p in prints]:
-                self._drop_print(conn, rel)
             for rel, size, mtime, tp in prints:
+                self._drop_print(conn, rel)
                 cur = conn.execute(
                     "INSERT INTO prints(path, size, mtime, ver, paras, sampled) VALUES (?, ?, ?, ?, ?, ?)",
                     (rel, size, mtime, version, tp.paras if tp else 0, len(tp.sample) if tp else 0))
                 if tp and tp.comparable:
                     conn.executemany("INSERT INTO print_samples(hash, book) VALUES (?, ?)",
                                      [(h, cur.lastrowid) for h in tp.sample])
-        if progress and todo:
-            progress(len(todo), len(todo))
-        return {"total": len(files), "updated": len(rows), "removed": len(set(gone) | set(gone_prints))}
 
     @staticmethod
     def _drop_print(conn: sqlite3.Connection, rel: str) -> None:
