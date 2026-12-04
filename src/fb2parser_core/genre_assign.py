@@ -27,6 +27,36 @@ from .fb2_utils import (
 )
 from .logger import Logger
 
+# UTF-8-файл с единичными битыми байтами (обрывок символа посреди текста,
+# 2026-12-04: «Книжная полка Дозора» — по 2 байта на 1 и 10 МБ) читается как
+# UTF-8, битые байты сохраняются как есть (surrogateescape) и пишутся обратно
+# без изменений. Раньше строгий UTF-8 падал, перебор доходил до latin-1
+# (читает любые байты), и кириллический жанр нельзя было записать — книга
+# навсегда оставалась в папке наблюдения. Больше битых байтов — файл, скорее
+# всего, не в UTF-8: решает обычный перебор кодировок.
+MAX_BROKEN_UTF8_BYTES = 64
+
+
+def _utf8_with_few_broken_bytes(raw: bytes, declared: Optional[str]) -> Optional[str]:
+    """Текст UTF-8-файла с битыми байтами как суррогатами — или None."""
+    if declared and norm_encoding(declared) not in ('utf8', 'utf8sig'):
+        return None
+    if raw[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        return None
+    text = raw.decode('utf-8', errors='surrogateescape')
+    broken = sum(1 for ch in text if '\udc80' <= ch <= '\udcff')
+    if not broken or broken > MAX_BROKEN_UTF8_BYTES:
+        return None
+    return text
+
+
+def _is_strict_utf8(raw: bytes) -> bool:
+    try:
+        raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return False
+    return True
+
 
 def _detect_optimal_workers(path: Path) -> int:
     """Определить оптимальное число потоков по типу диска."""
@@ -243,6 +273,7 @@ class GenreAssignmentService:
             # его обратно в тот же архив; иначе — с самим файлом.
             content = None
             content_encoding = 'utf-8'  # default; overridden below
+            write_errors = 'replace'    # 'surrogateescape' — битые байты UTF-8 как есть
             zip_inner = None
             io_path = long_path(fb2_path)
             if zipfile.is_zipfile(io_path):
@@ -296,6 +327,11 @@ class GenreAssignmentService:
                 good_content = decode_mislabeled_utf8(raw_bytes, declared_encoding)
                 if good_content is not None:
                     content_encoding = 'utf-8'
+                elif not _is_strict_utf8(raw_bytes):
+                    good_content = _utf8_with_few_broken_bytes(raw_bytes, declared_encoding)
+                    if good_content is not None:
+                        content_encoding = 'utf-8'
+                        write_errors = 'surrogateescape'
 
                 # Первая попытка - строгий декод, не потеряв символы
                 for encoding in enc_candidates if good_content is None else ():
@@ -427,7 +463,7 @@ class GenreAssignmentService:
                 return False
             if has_bom:
                 result_text = result_text.lstrip('\ufeff')
-            data = result_text.encode(encoding_to_write, errors='replace')
+            data = result_text.encode(encoding_to_write, errors=write_errors)
             tmp_path = io_path.with_name(io_path.name + '.tmp')
             try:
                 with open(tmp_path, 'wb') as out:

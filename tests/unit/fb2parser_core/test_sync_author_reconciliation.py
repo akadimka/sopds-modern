@@ -212,3 +212,48 @@ def test_body_text_ignores_description_markup_and_encoding():
     a = fb2_body_text(_fb2([("Алексей", "Аржанов")], "Текст &amp; <emphasis>ещё</emphasis>"))
     b = fb2_body_text(_fb2([("Александр", "Вольт")], "Текст  &  ещё", "windows-1251"))
     assert a == b == "Текст & ещё"
+
+
+class TestReconciliationBookWhoseTextIsInTheLibrary:
+    """2026-12-04, основной сервер, «Книжная полка Дозора»: «Майор Громов»
+    Барчука (в библиотеке — «Барчук, Ларин»), «Бард 1-10» Карелина и Лисицина
+    (в библиотеке — «Бард (в 11 книгах)»), Олдисс, Малый — тексты совпадали
+    по отпечатку на 96–100 %, но не символ в символ (другая вычитка), и книги
+    вечно стояли на «сверке автора». Теперь книга на сверке проходит проверку
+    дублей по тексту: та же или входит в книгу библиотеки — дубль."""
+
+    @staticmethod
+    def _paras(book, count):
+        return "".join(f"<p>Абзац {i} книги «{book}», в нём достаточно слов для отпечатка текста.</p>"
+                       for i in range(count))
+
+    def _run(self, tmp_path, library_paras, incoming_paras):
+        from fb2parser_core.library_memory import LibraryMemory
+        service = _make_service(tmp_path, existing_rows=[])
+        lib_book = service.library_path / "Фантастика" / "Барчук Павел" / "Барчук Павел, Ларин Павел - Майор Громов.fb2"
+        lib_book.parent.mkdir(parents=True)
+        lib_book.write_bytes(_fb2([("Павел", "Барчук"), ("Павел", "Ларин")], library_paras))
+        incoming = service.last_scan_path / "Полка" / "Барчук Павел. Майор Громов.fb2"
+        incoming.parent.mkdir(parents=True)
+        incoming.write_bytes(_fb2([("Павел", "Барчук")], incoming_paras))
+        service.memory = LibraryMemory(tmp_path / "memory.db")
+        rec = _rec("Полка/Барчук Павел. Майор Громов.fb2", "Барчук Павел", "", "Майор Громов")
+        notes = [{"incoming_file_path": rec.file_path, "incoming_author": "Барчук Павел"}]
+        text_notes = service._drop_text_duplicates([rec], {}, set(), None, notes)
+        return incoming, notes, text_notes
+
+    def test_same_text_leaves_reconciliation_and_is_deleted(self, tmp_path):
+        book = self._paras("Майор Громов", 800)
+        incoming, notes, text_notes = self._run(tmp_path, book, book.replace("Абзац 5 ", "Абзац пять "))
+
+        assert notes == [] and not incoming.exists()
+        [note] = text_notes
+        assert note["kind"] == "same" and note["in_library"] and note["deleted"]
+
+    def test_fuller_incoming_book_stays_for_reconciliation(self, tmp_path):
+        # «Титан Империи 1-8» при библиотечном «т. 1»: библиотечная внутри
+        # входящей — решает человек (другой состав авторов)
+        incoming, notes, text_notes = self._run(tmp_path, self._paras("Майор Громов", 300),
+                                                self._paras("Майор Громов", 1200))
+
+        assert len(notes) == 1 and incoming.exists() and text_notes == []

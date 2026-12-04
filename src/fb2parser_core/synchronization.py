@@ -490,7 +490,7 @@ class SynchronizationService:
             # Step 3b: та же книга под другим именем, автором, в другой
             # папке или внутри сборника — по тексту (docs/text-duplicates-design.md).
             text_notes = self._drop_text_duplicates(records, folder_structure, set(hold_files or ()),
-                                                    progress_callback)
+                                                    progress_callback, reconciliation_notes)
             self.stats['text_duplicate_notes'] = text_notes
 
             genre_unified_notes, genre_conflict_notes = self._unify_series_genres(folder_structure)
@@ -1066,7 +1066,8 @@ class SynchronizationService:
         return folder_structure, reconciliation_notes
 
     def _drop_text_duplicates(self, records: List, folder_structure: Dict, hold: set,
-                              progress_callback: Optional[Callable] = None) -> List[Dict]:
+                              progress_callback: Optional[Callable] = None,
+                              reconciliation_notes: Optional[List[Dict]] = None) -> List[Dict]:
         """Удалить входящие книги, текст которых уже есть в библиотеке
         (docs/text-duplicates-design.md, решение пользователя 2026-12-02):
 
@@ -1086,6 +1087,15 @@ class SynchronizationService:
         (их заменит _resolve_target_collision).
 
         Удалённые (и не удалившиеся) убираются из folder_structure.
+
+        Книги «на сверке автора» (reconciliation_notes: та же серия и
+        название в библиотеке, но другой состав авторов) проверяются так же,
+        только с библиотекой: та же книга или входит в книгу библиотеки —
+        дубль, удаляется и уходит из сверки (2026-12-04: «Книжная полка
+        Дозора» — «Майор Громов» Барчука при «Барчук, Ларин», «Бард 1-10» при
+        «Бард (в 11 книгах)» стояли на сверке, хотя текст уже в библиотеке).
+        Входящая полнее библиотечной — остаётся на сверке.
+
         Возвращает заметки для отчёта: file_path, kind (same / inside),
         match (путь в библиотеке или во входящих), in_library, share (% текста
         входящей в найденной), deleted.
@@ -1124,8 +1134,10 @@ class SynchronizationService:
         # Отпечатки входящих — сразу всех, по процессу на ядро (read_many);
         # они же нужны после переноса (_drop_library_books_inside_new) —
         # там файл второй раз не читается.
+        reconcile = {n['incoming_file_path']: n for n in (reconciliation_notes or ())}
         todo = [rec for rec in records
-                if rec.file_path in folder_structure and rec.file_path not in hold and rec.file_path not in fuller]
+                if (rec.file_path in folder_structure or rec.file_path in reconcile)
+                and rec.file_path not in hold and rec.file_path not in fuller]
         candidates = []
         for rec, (_ev, tp) in zip(todo, read_many(self.last_scan_path, [rec.file_path for rec in todo])):
             if tp is None:
@@ -1146,6 +1158,11 @@ class SynchronizationService:
                 found = text_fingerprint.classify(m.shared, len(tp.sample), m.sampled)
                 if found and found[1] >= text_fingerprint.INSIDE and (best is None or found[1] > best[0]):
                     best = (found[1], found[0], m.path, True)
+            if rec.file_path not in folder_structure:     # на сверке автора — только с библиотекой
+                if best is not None:
+                    reconciliation_notes.remove(reconcile[rec.file_path])
+                    self._note_text_duplicate(rec, best, notes, folder_structure)
+                continue
             shared: Counter = Counter()
             for h in tp.sample:
                 books = batch_index.get(h, ())
@@ -1161,25 +1178,29 @@ class SynchronizationService:
                 accepted.append((rec.file_path, tp))
                 continue
 
-            share, kind, match, in_library = best
-            what = "ТОТ ЖЕ ТЕКСТ" if kind == text_fingerprint.KIND_SAME else "ВХОДИТ В"
-            where = "библиотеке" if in_library else "этой порции"
-            self._log(f"  ДУБЛЬ ПО ТЕКСТУ ({what}, {share:.0%}): {rec.file_path} — уже в {where}: {match}")
-            self.stats['duplicates_found'] += 1
-            deleted = self._delete_incoming(rec)
-            if deleted:
-                self.stats['duplicates_by_text'] = self.stats.get('duplicates_by_text', 0) + 1
-            del folder_structure[rec.file_path]
-            notes.append({
-                'file_path': rec.file_path,
-                'kind': kind,
-                'match': match,
-                'in_library': in_library,
-                'share': round(share * 100),
-                'deleted': deleted,
-            })
+            self._note_text_duplicate(rec, best, notes, folder_structure)
         self._log(f"  Дублей по тексту: {len(notes)} из {len(candidates)} проверенных")
         return notes
+
+    def _note_text_duplicate(self, rec, best: Tuple, notes: List[Dict], folder_structure: Dict) -> None:
+        """Удалить входящую-дубль по тексту и записать заметку для отчёта."""
+        share, kind, match, in_library = best
+        what = "ТОТ ЖЕ ТЕКСТ" if kind == text_fingerprint.KIND_SAME else "ВХОДИТ В"
+        where = "библиотеке" if in_library else "этой порции"
+        self._log(f"  ДУБЛЬ ПО ТЕКСТУ ({what}, {share:.0%}): {rec.file_path} — уже в {where}: {match}")
+        self.stats['duplicates_found'] += 1
+        deleted = self._delete_incoming(rec)
+        if deleted:
+            self.stats['duplicates_by_text'] = self.stats.get('duplicates_by_text', 0) + 1
+        folder_structure.pop(rec.file_path, None)
+        notes.append({
+            'file_path': rec.file_path,
+            'kind': kind,
+            'match': match,
+            'in_library': in_library,
+            'share': round(share * 100),
+            'deleted': deleted,
+        })
 
     def _drop_library_books_inside_new(self, moved_records: List,
                                        progress_callback: Optional[Callable] = None) -> List[Dict]:
