@@ -37,7 +37,7 @@ from .fb2_utils import (
     write_fb2_bytes,
 )
 from .fb2_utils import has_fb2_files as _has_fb2_util
-from .library_memory import is_book_file
+from .library_memory import index_progress_text, is_book_file, read_many
 from .logger import Logger
 from .path_safety import is_within
 from .regen_csv import RegenCSVService
@@ -247,6 +247,9 @@ class SynchronizationService:
             # полное издание) — удалены или оставлены, потому что их читают.
             'library_inside_notes': [],
             'library_inside_removed': 0,
+            # Проверка по тексту пропущена: индекс библиотеки строится в фоне
+            # ({done, total, since}); перенесённые книги проверятся после.
+            'text_check_skipped': None,
         }
     
     def _log(self, msg: str):
@@ -534,6 +537,9 @@ class SynchronizationService:
                 }
                 for r in moved_records
             ]
+
+            if getattr(self, '_text_check_skipped', False) and self.memory is not None:
+                self.memory.add_unchecked(Path(m['path']).as_posix() for m in self.stats['moved_books'])
 
             self._log(f"Всего перемещено: {len(moved_records)} файлов")
             self._log(f"Готово к внесению в БД: {len(moved_records)} записей")
@@ -1084,6 +1090,8 @@ class SynchronizationService:
         match (путь в библиотеке или во входящих), in_library, share (% текста
         входящей в найденной), deleted.
         """
+        self._incoming_prints = {}          # id(запись) → отпечаток; только этого запуска
+        self._text_check_skipped = False
         memory = getattr(self, 'memory', None)
         if memory is None:
             return []
@@ -1094,24 +1102,35 @@ class SynchronizationService:
 
         def _index_progress(done, total):
             if progress_callback and total:
-                progress_callback(48, 100, f"Дубли по тексту: индекс библиотеки {done}/{total}")
+                progress_callback(48, 100, f"Дубли по тексту: {index_progress_text(done, total)}")
 
         try:
-            idx = memory.refresh(self.library_path, progress=_index_progress)
+            idx, building = memory.refresh_for_sync(self.library_path, progress=_index_progress)
         except Exception as e:  # индекс не главное: без него синхронизация идёт как раньше
             self._log(f"⚠ Проверка дублей по тексту пропущена: индекс библиотеки не обновился ({e})")
             return []
+        if building is not None:
+            # Первое построение (или новая версия отпечатка) — часы: идёт в
+            # фоне, синхронизацию не задерживаем. Перенесённые книги
+            # запоминаются и проверяются, когда индекс достроится.
+            self._text_check_skipped = True
+            self.stats['text_check_skipped'] = building
+            self._log(f"⚠ Проверка дублей по тексту пропущена: индекс библиотеки строится в фоне "
+                      f"({index_progress_text(building['done'], building['total'])}); "
+                      f"перенесённые книги проверятся после построения")
+            return []
         self._log(f"  Индекс: {idx['total']} книг, перечитано {idx['updated']}")
 
+        # Отпечатки входящих — сразу всех, по процессу на ядро (read_many);
+        # они же нужны после переноса (_drop_library_books_inside_new) —
+        # там файл второй раз не читается.
+        todo = [rec for rec in records
+                if rec.file_path in folder_structure and rec.file_path not in hold and rec.file_path not in fuller]
         candidates = []
-        for rec in records:
-            path = rec.file_path
-            if path not in folder_structure or path in hold or path in fuller:
+        for rec, (_ev, tp) in zip(todo, read_many(self.last_scan_path, [rec.file_path for rec in todo])):
+            if tp is None:
                 continue
-            try:
-                tp = text_fingerprint.text_print(read_fb2_bytes(self.last_scan_path / path))
-            except (OSError, ValueError):
-                continue
+            self._incoming_prints[id(rec)] = tp
             if tp.comparable:
                 candidates.append((rec, tp))
         candidates.sort(key=lambda c: -c[1].paras)
@@ -1181,22 +1200,27 @@ class SynchronizationService:
         'in_use' / 'error').
         """
         memory = getattr(self, 'memory', None)
-        if memory is None or not moved_records:
-            return []
+        if memory is None or not moved_records or getattr(self, '_text_check_skipped', False):
+            return []           # индекс строится — перенесённые проверятся после (check_unchecked)
         if progress_callback:
             progress_callback(85, 100, "Дубли по тексту: книги библиотеки внутри новых")
         new_paths = {Path(r.file_path).as_posix() for r in moved_records}
         notes: List[Dict] = []
         handled: set = set()
+        known_prints = getattr(self, '_incoming_prints', None) or {}
         conn = None
         try:
             for rec in moved_records:
                 new_rel = Path(rec.file_path).as_posix()
                 new_file = self.library_path / new_rel
-                try:
-                    tp = text_fingerprint.text_print(read_fb2_bytes(new_file))
-                except (OSError, ValueError):
-                    continue
+                # Отпечаток, посчитанный до переноса: перенос, теги и сжатие
+                # абзацы текста не меняют.
+                tp = known_prints.get(id(rec))
+                if tp is None:
+                    try:
+                        tp = text_fingerprint.text_print(read_fb2_bytes(new_file))
+                    except (OSError, ValueError):
+                        continue
                 if not tp.comparable:
                     continue
                 for m in memory.text_matches(tp.sample):

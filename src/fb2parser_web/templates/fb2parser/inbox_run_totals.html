@@ -19,6 +19,7 @@
         {% if r.has_details and r.s.removed %}<span style="color:var(--text-muted);">
             ({% trans "already in the library:" %} {{ r.s.dup_library }}{% if r.s.dup_other_authors %} — {% trans "of them with other authors in the description:" %} {{ r.s.dup_other_authors }}{% endif %}{% if r.s.dup_text %} — {% trans "of them the same text under another name or inside a library book:" %} {{ r.s.dup_text }}{% endif %}, {% trans "already inside a compilation:" %} {{ r.s.dup_compilation }})</span>{% endif %}
     </li>
+    {% if r.s.text_check_skipped %}<li style="color:var(--text-muted);">🔎 {% trans "Duplicates by text were not checked: the library index was being built in the background. The moved books will be checked once it is built." %}</li>{% endif %}
     {% if r.text_duplicates %}
     <li><details><summary style="cursor:pointer;">{% trans "Removed as duplicates by text" %} ({{ r.text_duplicates|length }})</summary>
         {% include "fb2parser/text_duplicates_table.html" with notes=r.text_duplicates %}

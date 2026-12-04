@@ -7,6 +7,7 @@
 (раздел autosync config.json, страница настроек SOPDS).
 """
 import logging
+import time
 
 from django.core.management.base import BaseCommand, CommandError
 
@@ -19,6 +20,7 @@ from fb2parser_core.autosync_service import (
     STATUS_LOOSE,
     STATUS_NO_RECORDS,
 )
+from fb2parser_core.library_memory import INDEX_PROGRESS_PREFIX
 
 _STATUS_TEXT = {
     STATUS_DOWNLOADING: "ещё качается или менялась недавно — ждёт следующего запуска",
@@ -42,7 +44,7 @@ class Command(BaseCommand):
         if not options["verbose"]:
             logging.getLogger("fb2parser_core").setLevel(logging.WARNING)
         svc = get_autosync_service()
-        say = self.stdout.write
+        say = self._say
 
         if options["dry_run"]:
             try:
@@ -64,6 +66,21 @@ class Command(BaseCommand):
             raise CommandError(f"Сбой автосинхронизации: {result.error}")
         say(f"\nРежим {result.mode}: перемещено {len(result.moved)}, ждут решения {result.pending}, "
             f"оставлены синхронизацией {result.kept}, удалены как дубликаты {result.removed}.")
+
+    # Прогресс индекса библиотеки (первое построение — часы) — не чаще раза
+    # в столько секунд: статус «Входящих» обновляется каждые 5 с, журнал
+    # службы так не засоряем.
+    INDEX_PROGRESS_SECONDS = 60
+    _index_said = 0.0
+
+    def _say(self, msg: str) -> None:
+        if msg.startswith(INDEX_PROGRESS_PREFIX):     # итог — следом, «Память библиотеки: …»
+            now = time.monotonic()
+            if now - self._index_said < self.INDEX_PROGRESS_SECONDS:
+                return
+            self._index_said = now
+        self.stdout.write(msg)
+        self.stdout.flush()            # под systemd вывод виден сразу, не по заполнении буфера
 
     def _print_reports(self, reports):
         total_auto = total_pending = 0

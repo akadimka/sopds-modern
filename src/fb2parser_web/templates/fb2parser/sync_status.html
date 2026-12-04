@@ -241,6 +241,9 @@
         </table>
     </div>
     {% endif %}
+    {% if state.text_check_skipped %}
+    <div style="margin-top:0.5rem; font-size:0.85rem; color:var(--text-muted);">🔎 {% trans "Duplicates by text were not checked: the library index was being built in the background. The moved books will be checked once it is built." %}</div>
+    {% endif %}
     {% if state.text_duplicate_notes %}
     <details style="margin-top:0.5rem; font-size:0.85rem;">
         <summary style="cursor:pointer;">{% trans "Removed as duplicates by text" %} ({{ state.text_duplicate_notes|length }})</summary>

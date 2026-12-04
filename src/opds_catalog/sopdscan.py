@@ -12,7 +12,11 @@ from django.utils.translation import gettext as _
 from book_tools.format import create_bookfile
 from book_tools.format.util import MAX_BOOK_FILE_SIZE, strip_symbols
 from opds_catalog import inpx_parser, opdsdb
+from opds_catalog.models import Book
 from opds_catalog.sopds_config import sopds_cfg as config
+
+# Книга известна каталогу и не изменилась (opdsScanner._existing_book).
+_UNCHANGED = object()
 
 
 class opdsScanner:
@@ -37,6 +41,18 @@ class opdsScanner:
         self.bad_archives = 0
         self.bad_books = 0
         self.books_in_archives = 0
+        # Полный скан: книги каталога, загруженные одним запросом
+        # (opdsdb.known_books), и найденные на диске — avail=2 порциями.
+        self._known = None
+        self._found = []
+        # Полный скан: архивы каталога и книги по пути архива — для пропуска
+        # неизменившихся zip без запросов (_arc_skip).
+        self._archives = None
+        self._ids_by_path = None
+        # Настройки, нужные на каждую книгу, — один раз на обход (scan_path):
+        # каждое обращение к config проверяет время изменения двух файлов
+        # настроек, а книг десятки тысяч.
+        self._snap = None
 
     def log_options(self) -> None:
         """Вывод в лог параметров контекста запуска сканера"""
@@ -102,10 +118,28 @@ class opdsScanner:
         books_del_phisical/cleanup_orphan_entities — вызывающий код сам решает,
         в каком объёме (вся библиотека или один путь) применять эту bookkeeping-логику.
         """
-        self.logger.debug(f"ZipScan: {config.SOPDS_ZIPSCAN}")
+        outer = self._snap is None
+        if outer:
+            self._snap = (config.SOPDS_ROOT_LIB, config.SOPDS_BOOK_EXTENSIONS.split(),
+                          config.SOPDS_ZIPSCAN, config.SOPDS_INPX_ENABLE)
+        try:
+            self._walk(root_dir)
+        finally:
+            self._flush_found()
+            if outer:
+                self._snap = None
+
+    def _root_and_extensions(self):
+        if self._snap is not None:
+            return self._snap[0], self._snap[1]
+        return config.SOPDS_ROOT_LIB, config.SOPDS_BOOK_EXTENSIONS.split()
+
+    def _walk(self, root_dir) -> None:
+        _root_lib, _extensions, zipscan, inpx_enable = self._snap
+        self.logger.debug(f"ZipScan: {zipscan}")
         for full_path, dirs, files in os.walk(root_dir, followlinks=True):
             # Если разрешена обработка inpx, то при нахождении inpx обрабатываем его и прекращаем обработку текущего каталога
-            if config.SOPDS_INPX_ENABLE:
+            if inpx_enable:
                 inpx_files = [
                     inpx for inpx in files if re.match(".*(.inpx|.INPX)$", inpx)
                 ]
@@ -120,7 +154,7 @@ class opdsScanner:
                 file = os.path.join(full_path, name)
                 (n, e) = os.path.splitext(name)
                 if e.lower() == ".zip":
-                    if config.SOPDS_ZIPSCAN:
+                    if zipscan:
                         self.logger.info(f"Process zip file {file}")
                         self.processzip(name, full_path, file)
                 else:
@@ -131,6 +165,47 @@ class opdsScanner:
                     except Exception as err:
                         self.logger.error(f"Skipping broken file {file}: {err}")
 
+    def _flush_found(self) -> None:
+        if self._found:
+            opdsdb.mark_found(self._found)
+            self._found = []
+
+    def _arc_skip(self, rel_file, zsize) -> int:
+        """Как opdsdb.arc_skip: архив не изменился (размер тот же) — его книги
+        помечаются найденными (пачкой, _flush_found), сканировать не надо;
+        возвращает число книг (0 — сканировать). При полном скане — по
+        словарям known_archives/book_ids_by_path, без запросов."""
+        if self._archives is None:
+            return opdsdb.arc_skip(rel_file, zsize)
+        size = self._archives.get(opdsdb.cat_key(rel_file))
+        if size is opdsdb.AMBIGUOUS:
+            return opdsdb.arc_skip(rel_file, zsize)
+        if size is None or size != zsize:
+            return 0                     # архива нет в каталоге или он изменился
+        ids = self._ids_by_path.get(rel_file) or []
+        self._found.extend(ids)
+        if len(self._found) >= opdsdb.MARK_FOUND_CHUNK:
+            self._flush_found()
+        return len(ids)
+
+    def _existing_book(self, name, rel_path, file_size):
+        """Книга каталога для файла: None — новая; _UNCHANGED — известна и
+        перечитывать нечего (только пометка «найдена»); иначе — запись Book.
+
+        При полном скане ответ берётся из словаря known_books без запросов;
+        нет в словаре (или ключ неоднозначен) — findbook, как раньше."""
+        known = self._known.get(opdsdb.book_key(name, rel_path)) if self._known is not None else None
+        if known is None:
+            return opdsdb.findbook(name, rel_path, 1)
+        pk, size, retry_annotation = known
+        self._found.append(pk)
+        if len(self._found) >= opdsdb.MARK_FOUND_CHUNK:
+            self._flush_found()
+        if (file_size and size != file_size) or retry_annotation:
+            # Запись могли удалить после known_books — тогда как раньше.
+            return Book.objects.filter(pk=pk).first() or opdsdb.findbook(name, rel_path, 1)
+        return _UNCHANGED
+
     def scan_all(self):
         """Запуск сканирования библиотеки"""
         self.init_stats()
@@ -140,7 +215,13 @@ class opdsScanner:
         self.rel_path = None
 
         opdsdb.avail_check_prepare()
-        self.scan_path(config.SOPDS_ROOT_LIB)
+        self._known = opdsdb.known_books()
+        self._archives = opdsdb.known_archives()
+        self._ids_by_path = opdsdb.book_ids_by_path()
+        try:
+            self.scan_path(config.SOPDS_ROOT_LIB)
+        finally:
+            self._known = self._archives = self._ids_by_path = None
 
         guard = opdsdb.deletion_guard(config.SOPDS_ROOT_LIB)
         if guard:
@@ -248,9 +329,9 @@ class opdsScanner:
         self.logger.info(f"Start processing zipfile {name}")
         self.logger.debug(f"File directory: {full_path}")
         self.logger.debug(f"Full file path: {file}")
-        rel_file = os.path.relpath(file, config.SOPDS_ROOT_LIB)
+        rel_file = os.path.relpath(file, self._root_and_extensions()[0])
         zsize = os.path.getsize(file)
-        if opdsdb.arc_skip(rel_file, zsize):
+        if self._arc_skip(rel_file, zsize):
             self.arch_skipped += 1
             self.logger.info(f"Skip ZIP archive {rel_file}. Already scanned.")
         else:
@@ -281,6 +362,12 @@ class opdsScanner:
                         )
                         zip_process_error = 1
                 z.close()
+                if not zip_process_error:
+                    # Архив изменился (fb2parser поправил теги, пересжал) —
+                    # новый размер в каталог: иначе arc_skip считает его
+                    # изменившимся на каждом полном скане и разбирает снова
+                    # (на зеркале 2026-12-04 — 1 348 архивов каждый раз).
+                    opdsdb.set_cat_size(cat, zsize)
                 self.arch_scanned += 1
             except zipfile.BadZipFile as e:
                 self.logger.error(
@@ -297,12 +384,15 @@ class opdsScanner:
         self.logger.debug(f"Archive: {archive}")
         self.logger.debug(f"File size: {file_size}")
         (n, e) = os.path.splitext(name)
-        if e.lower() in config.SOPDS_BOOK_EXTENSIONS.split():
-            rel_path = os.path.relpath(full_path, config.SOPDS_ROOT_LIB)
+        root_lib, extensions = self._root_and_extensions()
+        if e.lower() in extensions:
+            rel_path = os.path.relpath(full_path, root_lib)
             self.logger.debug(f"Attempt to add book {rel_path}/{name}")
             try:
-                existing_book = opdsdb.findbook(name, rel_path, 1)
-                if existing_book is not None and file_size and existing_book.filesize != file_size:
+                existing_book = self._existing_book(name, rel_path, file_size)
+                if existing_book is _UNCHANGED:
+                    pass
+                elif existing_book is not None and file_size and existing_book.filesize != file_size:
                     # Файл на месте, но изменился (fb2parser поправил теги и т.п.) —
                     # название и аннотация в каталоге перечитываются из файла.
                     self.logger.info(f"Book {name} changed on disk, refreshing metadata")
@@ -318,8 +408,11 @@ class opdsScanner:
                             ann = ann.decode("utf-8")
                         opdsdb.refreshbook(existing_book, title, ann.strip(strip_symbols), file_size)
                         self.books_refreshed += 1
-                elif existing_book is not None and not existing_book.annotation:
-                    # Книга уже в БД, но аннотация пустая — попробуем обновить
+                elif (existing_book is not None and not existing_book.annotation
+                      and not existing_book.annotation_checked):
+                    # Книга уже в БД, но аннотация пустая и нынешним разборщиком
+                    # не читалась — попробуем один раз; нет в файле — больше не
+                    # перечитываем (до изменения файла).
                     self.logger.info(f"Book {name} exists without annotation, refreshing metadata")
                     try:
                         book_data = create_bookfile(file, name)
@@ -330,10 +423,11 @@ class opdsScanner:
                             ann = ann.strip(strip_symbols)
                             if ann:
                                 existing_book.annotation = ann[:10000]
-                                existing_book.save(update_fields=["annotation"])
                                 self.logger.info(f"Updated annotation for {name}")
                     except Exception as err:
                         self.logger.warning(f"Could not refresh annotation for {name}: {err}")
+                    existing_book.annotation_checked = True
+                    existing_book.save(update_fields=["annotation", "annotation_checked"])
                 if existing_book is None:
                     self.logger.info(f"Book {name} is new")
                     if archive == 0:

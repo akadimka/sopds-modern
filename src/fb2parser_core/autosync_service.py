@@ -25,6 +25,7 @@ from .genre_voting import BookEvidence, GenreVoter, UnitDecision
 from .library_memory import (
     _SEP,
     LibraryMemory,
+    index_progress_text,
     is_book_file,
     parse_library_path,
     read_evidence,
@@ -286,6 +287,14 @@ def _signals_json(d: UnitDecision) -> Dict[str, float]:
     return {f"{k}:{g}": round(w, 2) for (k, g), w in d.signals.items()}
 
 
+def _index_progress(progress: Optional[Callable[[str], None]]):
+    """Прогресс индекса библиотеки (refresh) — строкой в статус задачи:
+    первое построение идёт часами, и порция не должна молча «синхронизироваться»."""
+    if progress is None:
+        return None
+    return lambda done, total: progress(index_progress_text(done, total))
+
+
 class AutosyncService:
     def __init__(self, config_path: str, memory: LibraryMemory, genres_manager,
                  now: Callable[[], float] = time.time,
@@ -347,10 +356,14 @@ class AutosyncService:
     def build_voter(self, progress: Optional[Callable[[str], None]] = None) -> GenreVoter:
         library = self.settings.get_library_path()
         if library and os.path.isdir(library):
-            stats = self.memory.refresh(library)
-            if progress:
+            # Индекс строится в фоне (первое построение — часы) — голосуем по
+            # тому, что в памяти уже есть, не дожидаясь.
+            stats, building = self.memory.refresh_for_sync(library, progress=_index_progress(progress))
+            if progress and stats:
                 progress(f"Память библиотеки: {stats['total']} книг, обновлено {stats['updated']}, "
                          f"удалено {stats['removed']}")
+            elif progress:
+                progress(f"{index_progress_text(building['done'], building['total'])} — строится в фоне")
         priority = self.settings.get_genre_priority_order()
         return GenreVoter(
             self.memory.build(),
@@ -667,7 +680,9 @@ class AutosyncService:
                         for d, _s, names in os.walk(batch_dir) for n in names if is_book_file(n)} - decided
                 library = self.settings.get_library_path()
                 if library and os.path.isdir(library):
-                    self.memory.refresh(library)       # «дополнили серии / новые» — относительно текущей библиотеки
+                    # «дополнили серии / новые» — относительно текущей библиотеки
+                    # (индекс строится в фоне — относительно того, что в нём есть)
+                    self.memory.refresh_for_sync(library, progress=_index_progress(progress))
                 known = self.memory.known_series_and_authors()
                 stats, failed = self._assign_and_sync(root, by_genre, hold, {str(batch_dir)}, "user", progress)
                 rows = self._outcome_rows(root, items, stats, failed, result)
@@ -731,6 +746,8 @@ def run_details(known: tuple, stats: Dict[str, Any], rows: List[Dict[str, Any]])
         "moved_present": stats.get("moved_present"),
         "compile_failed": compile_result.get("fail", 0),
         "compile_error": bool(compile_result.get("error")),
+        # проверка по тексту пропущена: индекс строился ({done, total, since})
+        "text_check_skipped": stats.get("text_check_skipped"),
     }
 
 

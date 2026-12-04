@@ -14,6 +14,7 @@ passes/pass1_read_files.py, passes/pass2_series_filename.py).
 """
 
 import re
+from functools import lru_cache
 
 # Имена папок, совпадающие с расширениями файлов, которые нужно прозрачно пропускать
 # при анализе структуры пути.
@@ -55,6 +56,11 @@ def is_no_series_folder(folder_name: str, extra_names: frozenset = None) -> bool
     """
     normalized = folder_name.lower().replace('е́', 'е').replace('ё', 'е')
     for phrase in NO_SERIES_FOLDER_NAMES | (extra_names or frozenset()):
-        if re.search(r'(?:^|\W)' + re.escape(phrase) + r'(?:\W|$)', normalized):
+        if phrase in normalized and _phrase_re(phrase).search(normalized):
             return True
     return False
+
+
+@lru_cache(maxsize=4096)
+def _phrase_re(phrase: str) -> re.Pattern:
+    return re.compile(r'(?:^|\W)' + re.escape(phrase) + r'(?:\W|$)')

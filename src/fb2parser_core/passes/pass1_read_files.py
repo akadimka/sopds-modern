@@ -20,12 +20,51 @@ from ..fb2_utils import fb2_rglob
 _log = logging.getLogger(__name__)
 
 
+# Общие для всех задач воркера данные пасса — передаются процессу один раз
+# (_init_worker), а не с каждым файлом: упаковка карты папок и настроек на
+# каждую из десятков тысяч задач занимала главный процесс дольше, чем весь
+# разбор файлов воркерами (Test2, 24,5 тыс. файлов: 130 с из 220 у regen).
+_WORKER: Dict = {}
+
+
+def _init_worker(work_dir_str: str, author_folder_cache: Dict, folder_parse_limit: int,
+                 settings_dict: Dict, use_cache: bool, use_sax_parser: bool) -> None:
+    _WORKER.clear()
+    _WORKER.update(args=(work_dir_str, author_folder_cache, folder_parse_limit,
+                         settings_dict, use_cache, use_sax_parser), tools={})
+
+
+def _worker_task(fb2_file_path_strs: List[str]) -> List[Optional[Tuple]]:
+    """Порция файлов: задача на каждый файл стоила главному процессу больше,
+    чем сама обработка (десятки тысяч задач и ответов)."""
+    tools = _WORKER['tools']
+    use_cache = _WORKER['args'][4]
+    if use_cache and 'cache' not in tools:
+        from fb2parser_core.metadata_cache import MetadataCache
+        tools['cache'] = MetadataCache()
+    cache = tools.get('cache') if use_cache else None
+    if cache is None:
+        return [process_file_worker(path, *_WORKER['args'], _tools=tools) for path in fb2_file_path_strs]
+    with cache.batch():   # записи кэша порции — одной транзакцией
+        return [process_file_worker(path, *_WORKER['args'], _tools=tools) for path in fb2_file_path_strs]
+
+
+# Файлов в задаче воркеру: порции маленькие, чтобы прогресс и «Стоп» шли
+# так же часто, как раньше (каждые ~25 файлов).
+_TASK_FILES = 16
+
+
 def process_file_worker(fb2_file_path_str: str, work_dir_str: str,
                        author_folder_cache: Dict, folder_parse_limit: int,
-                       settings_dict: Dict, use_cache: bool = True, use_sax_parser: bool = True) -> Optional[Tuple]:
+                       settings_dict: Dict, use_cache: bool = True, use_sax_parser: bool = True,
+                       _tools: Optional[Dict] = None) -> Optional[Tuple]:
     """
     Module-level worker function for multiprocessing.
     Must be serializable and import all needed dependencies.
+
+    _tools — словарь воркера, где живут экстрактор и кэш метаданных между
+    файлами (без него — новые на каждый файл; экстрактор состояния между
+    файлами не хранит, кэш при создании проверяет версию парсера).
     """
     try:
         import os as _os
@@ -43,16 +82,21 @@ def process_file_worker(fb2_file_path_str: str, work_dir_str: str,
         fb2_file = Path(fb2_file_path_str)
         work_dir = Path(work_dir_str)
 
-        # Reconstruct extractor
-        if use_sax_parser:
-            extractor = FB2SAXExtractor()
-        else:
-            extractor = FB2AuthorExtractor()
-        if hasattr(extractor, 'settings') and settings_dict:
-            extractor.settings.settings = settings_dict
+        tools = _tools if _tools is not None else {}
+        extractor = tools.get('extractor')
+        if extractor is None:
+            if use_sax_parser:
+                extractor = FB2SAXExtractor()
+            else:
+                extractor = FB2AuthorExtractor()
+            if hasattr(extractor, 'settings') and settings_dict:
+                extractor.settings.settings = settings_dict
+            tools['extractor'] = extractor
 
         # Try cache first
-        cache = MetadataCache() if use_cache else None
+        if use_cache and 'cache' not in tools:
+            tools['cache'] = MetadataCache()
+        cache = tools.get('cache') if use_cache else None
         meta = None
         content_hash = ''
         if cache:
@@ -477,45 +521,42 @@ class Pass1ReadFiles:
                 pass
         _log.info(f"[PASS 1] Using {'SAX' if use_sax_parser else 'ElementTree'} parser")
 
-        with ProcessPoolExecutor(max_workers=max_workers) as executor:
-            # Submit all tasks
+        with ProcessPoolExecutor(
+            max_workers=max_workers,
+            initializer=_init_worker,
+            initargs=(str(self.work_dir),
+                      folder_author_map,   # плоская карта: str(parent) → (author, source)
+                      self.folder_parse_limit, settings_dict, use_cache, use_sax_parser),
+        ) as executor:
+            # Submit all tasks — в задаче только пути порции, остальное воркер
+            # получил при старте
             future_to_file = {}
-            for fb2_file in fb2_files:
-                future = executor.submit(
-                    process_file_worker,
-                    str(fb2_file),
-                    str(self.work_dir),
-                    folder_author_map,   # плоская карта: str(parent) → (author, source)
-                    self.folder_parse_limit,
-                    settings_dict,
-                    use_cache,
-                    use_sax_parser
-                )
-                future_to_file[future] = fb2_file
+            for start in range(0, total, _TASK_FILES):
+                chunk = fb2_files[start:start + _TASK_FILES]
+                future = executor.submit(_worker_task, [str(f) for f in chunk])
+                future_to_file[future] = chunk
 
             # Process results with progress bar
             records = []
-            # Не дёргаем progress_callback на каждом файле (кэш-запись на каждый
-            # из десятков тысяч файлов при полном скане библиотеки) — достаточно
-            # каждые ~25 файлов и для отдачи прогресса, и чтобы запрос на
-            # остановку (см. docstring __init__) заметился быстро, а не только
-            # после того, как весь пасс отработает целиком.
-            _report_every = max(1, min(25, total // 100))
+            # progress_callback — после каждой порции (~16 файлов): и для
+            # отдачи прогресса, и чтобы запрос на остановку (см. docstring
+            # __init__) заметился быстро, а не только после всего пасса.
+            i = 0
             with tqdm.tqdm(total=total, desc="Processing FB2 files", unit="file",
                            file=sys.stdout, dynamic_ncols=True) as pbar:
-                for i, future in enumerate(concurrent.futures.as_completed(future_to_file), start=1):
-                    fb2_file = future_to_file[future]
+                for future in concurrent.futures.as_completed(future_to_file):
+                    chunk = future_to_file[future]
                     try:
-                        result_tuple = future.result()
-                        if result_tuple:
-                            record = BookRecord.from_tuple(result_tuple)
-                            records.append(record)
+                        for result_tuple in future.result():
+                            if result_tuple:
+                                records.append(BookRecord.from_tuple(result_tuple))
                     except Exception as e:
-                        self.logger.log(f"[PASS 1] Error processing {fb2_file}: {e}")
+                        self.logger.log(f"[PASS 1] Error processing {chunk[0]} (+{len(chunk) - 1}): {e}")
 
-                    pbar.update(1)
+                    i += len(chunk)
+                    pbar.update(len(chunk))
 
-                    if self.progress_callback and (i % _report_every == 0 or i == total):
+                    if self.progress_callback:
                         try:
                             # 10-20% диапазон Pass 1 в общей шкале regen_csv.regenerate()
                             self.progress_callback(

@@ -4,6 +4,9 @@
 в src/fb2_data/ внутри проекта sopds-modern.
 """
 import os
+import subprocess
+import sys
+import time
 
 _FB2_DATA_DIR      = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "fb2_data"))
 _FB2_SETTINGS_DIR  = os.path.join(_FB2_DATA_DIR, "settings")
@@ -46,7 +49,80 @@ def _sync_lock_path() -> str:
 
 def get_library_memory():
     from fb2parser_core.library_memory import LibraryMemory
-    return LibraryMemory(_memory_path())
+    return LibraryMemory(_memory_path(), start_build=start_index_build)
+
+
+# Индекс библиотеки для дублей по тексту строится в фоне отдельным процессом
+# (docs/text-duplicates-design.md, «Индекс»): первое построение — часы, ни
+# синхронизация, ни «Входящие» его не ждут. Процесс один (замок в
+# LibraryMemory.build_index), с пониженным приоритетом — сайт и OPDS не тормозят.
+_SRC_DIR = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
+_INDEX_SPAWN_EVERY = 120            # не чаще, секунд: процессу нужно время взять замок
+_index_spawned_at = 0.0
+
+
+def _index_build_command() -> list:
+    cmd = [sys.executable, os.path.join(_SRC_DIR, "manage.py"), "library_text_index", "--background"]
+    if os.name == "posix" and os.path.exists("/usr/bin/nice"):
+        cmd = ["/usr/bin/nice", "-n", "10"] + cmd
+    return cmd
+
+
+def start_index_build() -> bool:
+    """Запустить построение индекса в фоне (manage.py library_text_index).
+    False — уже строится или запуск был только что."""
+    global _index_spawned_at
+    if time.monotonic() - _index_spawned_at < _INDEX_SPAWN_EVERY:
+        return False
+    from fb2parser_core.library_memory import LibraryMemory
+    if LibraryMemory(_memory_path()).build_state() is not None:
+        return False
+    _index_spawned_at = time.monotonic()
+    log_dir = os.path.join(_SRC_DIR, "log")
+    os.makedirs(log_dir, exist_ok=True)
+    kwargs = {"cwd": _SRC_DIR, "stdin": subprocess.DEVNULL, "close_fds": True}
+    if os.name == "nt":
+        kwargs["creationflags"] = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                                   | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+    else:
+        kwargs["start_new_session"] = True
+    with open(os.path.join(log_dir, "library_text_index.log"), "a", encoding="utf-8") as log:
+        subprocess.Popen(_index_build_command(), stdout=log, stderr=subprocess.STDOUT, **kwargs)
+    return True
+
+
+def ensure_index_build() -> bool:
+    """При старте службы: на машине, где синхронизируют библиотеку (задана
+    папка наблюдения), индекс неполон — запустить построение. На зеркале
+    (папки наблюдения нет) индекс не нужен и не строится. True — запущено."""
+    from fb2parser_core.library_memory import SYNC_INDEX_LIMIT_BYTES
+    from fb2parser_core.settings_manager import SettingsManager
+    sm = SettingsManager(_config_path())
+    watch = (sm.get_autosync_settings().get("watch_folder") or "").strip()
+    library = sm.get_library_path()
+    if not watch or not os.path.isdir(watch) or not library or not os.path.isdir(library):
+        return False
+    memory = get_library_memory()
+    if memory.build_state() is not None:
+        return False
+    stats = memory.refresh(library, limit_bytes=SYNC_INDEX_LIMIT_BYTES)
+    return bool(stats["pending"]) and start_index_build()
+
+
+def index_build_view() -> dict:
+    """Для «Входящих» и настроек: идёт ли построение индекса, сколько книг
+    ждут проверки по тексту и что нашла проверка после прошлого построения."""
+    memory = get_library_memory()
+    state = memory.build_state()
+    status = memory.build_status()
+    view = {"building": state, "unchecked": memory.unchecked_count(), "found": [], "finished": None}
+    if state is None and status.get("finished"):
+        from datetime import datetime
+        view["finished"] = datetime.fromtimestamp(status["finished"])
+        view["found"] = status.get("found") or []
+    if state is not None and state.get("total"):
+        view["percent"] = int(100 * state["done"] / state["total"])
+    return view
 
 
 def _make_codes_recorder():

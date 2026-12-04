@@ -412,6 +412,13 @@ def inpx_skip(arcpath, arcsize):
     return 0
 
 
+def set_cat_size(catalog: Catalog, size: int) -> None:
+    """Размер архива в каталоге — тот, что сейчас на диске (см. arc_skip)."""
+    if catalog.cat_size != size:
+        Catalog.objects.filter(pk=catalog.pk).update(cat_size=size)
+        catalog.cat_size = size
+
+
 def findcat(cat_name: str) -> Catalog | None:
     """Поиск каталога по его имени в базе данных"""
     (head, tail) = os.path.split(cat_name)
@@ -447,6 +454,61 @@ def addcattree(cat_name: str, archive: int = 0, size: int = 0) -> Catalog:
 
 
 scan_logger = logging.getLogger("scanner")
+
+
+def book_key(name: str, path: str) -> tuple:
+    """Ключ книги, как его ищет findbook (имя и путь, обрезанные по полю)."""
+    return name[:SIZE_BOOK_FILENAME], path[:SIZE_BOOK_PATH]
+
+
+def known_books() -> dict:
+    """Все книги каталога одним запросом — для полного скана:
+    book_key → (id, filesize, перечитать ли аннотацию). Ключ с несколькими
+    записями — None: такую книгу скан ищет через findbook, как раньше."""
+    retry = set(Book.objects.filter(annotation="", annotation_checked=False).values_list("id", flat=True))
+    known: dict = {}
+    for pk, name, path, size in Book.objects.values_list("id", "filename", "path", "filesize").iterator():
+        key = (name, path)
+        known[key] = None if key in known else (pk, size, pk in retry)
+    return known
+
+
+def known_archives() -> dict:
+    """Каталоги каталога одним запросом — для arc_skip при полном скане:
+    (cat_name, path) → cat_size, как их ищет findcat. Ключ с несколькими
+    записями — AMBIGUOUS: такой архив скан проверяет через arc_skip, как раньше."""
+    known: dict = {}
+    for name, path, size in Catalog.objects.values_list("cat_name", "path", "cat_size").iterator():
+        key = (name, path)
+        known[key] = AMBIGUOUS if key in known else size
+    return known
+
+
+AMBIGUOUS = object()
+
+
+def cat_key(cat_name: str) -> tuple:
+    """Ключ каталога, как его ищет findcat."""
+    return os.path.split(cat_name)[1][:SIZE_CAT_CATNAME], cat_name[:SIZE_CAT_PATH]
+
+
+def book_ids_by_path() -> dict:
+    """path → id книг с этим путём (у книг из архива path — путь архива)."""
+    by_path: dict = {}
+    for pk, path in Book.objects.values_list("id", "path").iterator():
+        by_path.setdefault(path, []).append(pk)
+    return by_path
+
+
+MARK_FOUND_CHUNK = 500
+
+
+def mark_found(ids) -> None:
+    """Книги найдены сканом (avail=2) — одним UPDATE на порцию, как
+    findbook(setavail=1) по одной."""
+    ids = list(ids)
+    for i in range(0, len(ids), MARK_FOUND_CHUNK):
+        Book.objects.filter(id__in=ids[i:i + MARK_FOUND_CHUNK]).update(avail=2)
 
 
 def findbook(name: str, path: str, setavail=0) -> Book | None:
@@ -485,6 +547,7 @@ def addbook(
         title=title[:SIZE_BOOK_TITLE],
         search_title=title.upper()[:SIZE_BOOK_TITLE],
         annotation=p(annotation, SIZE_BOOK_ANNOTATION),
+        annotation_checked=True,
         docdate=docdate[:SIZE_BOOK_DOCDATE],
         lang=lang[:SIZE_BOOK_LANG],
         cat_type=archive,
@@ -504,7 +567,9 @@ def refreshbook(book, title, annotation, size):
     if annotation:
         book.annotation = p(annotation, SIZE_BOOK_ANNOTATION)
     book.filesize = size
-    book.save(update_fields=["title", "search_title", "lang_code", "annotation", "filesize"])
+    book.annotation_checked = True
+    book.save(update_fields=["title", "search_title", "lang_code", "annotation", "filesize",
+                             "annotation_checked"])
 
 
 def addauthor(full_name):

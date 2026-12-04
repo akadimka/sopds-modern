@@ -196,16 +196,22 @@ def sync_lock(lock_path, owner: str, stale_after: float = DEFAULT_STALE_AFTER, l
             path.unlink(missing_ok=True)
 
 
-def library_lock_holder(library) -> dict | None:
-    """Кто сейчас держит общую блокировку библиотеки ({owner, host, since})
-    или None — для окна синхронизации: видно до запуска, что библиотека занята
-    (в том числе другой машиной)."""
-    if not library:
-        return None
-    path = Path(library) / LIBRARY_LOCK_NAME
+def lock_holder(lock_path) -> dict | None:
+    """Кто сейчас держит блокировку `lock_path` ({owner, host, pid, since,
+    beat}) или None — нет её или брошена."""
+    path = Path(lock_path)
     if not path.exists():
         return None
     info = _read(path)
     if not info or _is_stale(path, info, DEFAULT_STALE_AFTER):
         return None
     return info
+
+
+def library_lock_holder(library) -> dict | None:
+    """Кто сейчас держит общую блокировку библиотеки ({owner, host, since})
+    или None — для окна синхронизации: видно до запуска, что библиотека занята
+    (в том числе другой машиной)."""
+    if not library:
+        return None
+    return lock_holder(Path(library) / LIBRARY_LOCK_NAME)

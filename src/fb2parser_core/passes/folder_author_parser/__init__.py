@@ -6,12 +6,42 @@ PASS0 + PASS1 + PASS2 architecture for parsing author names from folder names.
 Reference: REGEN_CSV_ARCHITECTURE.md - Section 3.1 (Folder Hierarchy)
 """
 
+import os
+from pathlib import Path
+
 from ...keyword_match import starts_with_keyword
 from .pass0_structural_analysis import analyze_structure
 from .pass1_pattern_selection import select_pattern
 from .pass2_author_extraction import extract_author
 
 # Blacklist categories загружаются из конфига в функциях
+
+_SETTINGS_DIR = Path(__file__).resolve().parent.parent.parent.parent / 'fb2_data' / 'settings'
+_keywords_cache: dict = {}
+
+
+def _collection_keywords() -> list:
+    """collection_keywords из настроек (баг №88). Настройки перечитываются,
+    только когда изменился config.json или app_settings.json: раньше они
+    читались и копировались на каждое имя папки — 10 тыс. раз за разбор
+    Test2, около 40 с. Не читаются — пустой список."""
+    config = _SETTINGS_DIR / 'config.json'
+    stamp = []
+    for p in (config, _SETTINGS_DIR / 'app_settings.json'):
+        try:
+            st = os.stat(p)
+            stamp.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamp.append(None)
+    stamp = tuple(stamp)
+    if _keywords_cache.get('stamp') != stamp:
+        try:
+            from ...settings_manager import SettingsManager
+            keywords = SettingsManager(str(config)).get_list('collection_keywords') or []
+        except Exception:
+            keywords = []
+        _keywords_cache.update(stamp=stamp, keywords=keywords)
+    return _keywords_cache['keywords']
 
 
 def parse_author_from_folder_name(folder_name: str,
@@ -76,19 +106,7 @@ def parse_author_from_folder_name(folder_name: str,
     # содержит часть встроенных слов ("Цикл", "Архив", "Разное", "Другое",
     # "Подборка", "Серия"), и простая замена расблокировала бы такие папки
     # как "авторов" (проверено вручную на реальном config.json).
-    try:
-        from pathlib import Path as _Path
-
-        from ...settings_manager import SettingsManager
-        _default_config_path = str(
-            _Path(__file__).resolve().parent.parent.parent.parent
-            / 'fb2_data' / 'settings' / 'config.json'
-        )
-        settings = SettingsManager(_default_config_path)
-        collection_keywords = settings.get_list('collection_keywords') or []
-    except Exception:
-        # Fallback если конфиг недоступен
-        collection_keywords = []
+    collection_keywords = _collection_keywords()
 
     name_lower = name.lower()
     for word in _BUILTIN_BLACKLIST:

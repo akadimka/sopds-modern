@@ -179,6 +179,17 @@ class Command(BaseCommand):
         if scanner.books_added:
             from opds_catalog.ratings_fetchers import poke_fetchers_for_new_books
             poke_fetchers_for_new_books()
+        # Индекс библиотеки для дублей по тексту неполон (первое построение,
+        # новая версия отпечатка, прерванное построение) — строится в фоне
+        # отдельным процессом, а не во время первой синхронизации
+        # (docs/text-duplicates-design.md, «Индекс»). Только на машине с папкой
+        # наблюдения: на зеркале он не нужен.
+        try:
+            from fb2parser_web.fb2parser_bridge import ensure_index_build
+            if ensure_index_build():
+                self.stdout.write("Library text index is incomplete: building it in the background")
+        except Exception as exc:
+            self.stderr.write(f"Library text index check failed: {exc}")
 
         tracker = LibraryDirtyTracker()
         observer = Observer()

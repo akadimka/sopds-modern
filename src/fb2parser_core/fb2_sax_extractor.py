@@ -6,17 +6,26 @@ import xml.sax.handler
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from .fb2_utils import read_fb2_bytes
+from .fb2_utils import read_fb2_bytes, read_fb2_description
 from .settings_manager import SettingsManager
+
+
+class _DescriptionEnd(Exception):
+    """Разбор дошёл до </description>: всё, что нужно, уже прочитано."""
 
 
 class FB2SAXHandler(xml.sax.handler.ContentHandler):
     """
     SAX handler для парсинга FB2 файлов.
     Извлекает авторов и серию из title-info блока.
+
+    stop_at_description_end — прервать разбор на </description>
+    (_DescriptionEnd): title-info лежит в description, а разбирать весь
+    текст книги (мегабайты) ради нескольких тегов — основная цена разбора.
     """
 
-    def __init__(self):
+    def __init__(self, stop_at_description_end: bool = False):
+        self.stop_at_description_end = stop_at_description_end
         self.in_title_info = False
         self.in_author = False
         self.in_first_name = False
@@ -104,6 +113,8 @@ class FB2SAXHandler(xml.sax.handler.ContentHandler):
 
         if local_name == 'title-info':
             self.in_title_info = False
+        elif local_name == 'description' and self.stop_at_description_end:
+            raise _DescriptionEnd()
         elif local_name == 'author':
             self.in_author = False
             # Сохраняем автора
@@ -309,11 +320,12 @@ class FB2SAXExtractor:
             dict с ключами: title, authors, series, series_number, genre
         """
         try:
-            handler = FB2SAXHandler()
+            handler = FB2SAXHandler(stop_at_description_end=True)
             # .fb2.zip — XML из архива: раньше парсер получал байты zip, и
             # книга из архива оставалась без названия, автора и жанра
             # (в библиотеке — папка «Без жанра» и «[no title]» в имени).
-            raw_bytes = read_fb2_bytes(fb2_path)
+            # Только до </description>: дальше разбор всё равно не идёт.
+            raw_bytes = read_fb2_description(fb2_path)
             encoding = self._detect_encoding(fb2_path, raw_bytes)
             if not encoding:
                 encoding = 'utf-8'
@@ -332,6 +344,8 @@ class FB2SAXExtractor:
             broken = False
             try:
                 xml.sax.parseString(raw_bytes, handler)
+            except _DescriptionEnd:
+                pass
             except xml.sax.SAXParseException:
                 # Файл может содержать частичные UTF-8 последовательности в теле,
                 # но метаданные в начале файла уже успели извлечься — используем их.

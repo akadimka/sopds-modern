@@ -55,7 +55,10 @@ _log = logging.getLogger(__name__)
 
 def _norm_s(s: str) -> str:
     """Нормализация строки для сравнения: NFC + lower + ё→е + схлопывание пробелов."""
-    return re.sub(r'\s+', ' ', _nfc_lower_yo(s)).strip()
+    return _SPACES_RE.sub(' ', _nfc_lower_yo(s)).strip()
+
+
+_SPACES_RE = re.compile(r'\s+')
 
 
 # Паттерн «том/книга/часть/... N» — компилируется один раз для всего модуля.

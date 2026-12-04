@@ -27,16 +27,18 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
 import sqlite3
 import threading
+import time
 import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from . import text_fingerprint
 from .fb2_utils import (
@@ -170,6 +172,70 @@ def read_evidence_and_print(path: Path) -> Tuple[Evidence, Optional[text_fingerp
     return extract_evidence(_decode(head)), text_fingerprint.text_print(raw)
 
 
+# Индекс пишется порциями: не больше стольких книг или секунд между записями.
+# Прерванное построение (перезапуск служб, обновление, сбой) теряет только
+# последнюю порцию и продолжается с того же места — todo считается по
+# размеру, mtime и версии отпечатка (на основном сервере первое построение —
+# часы: docs/text-duplicates-design.md).
+INDEX_CHUNK_BOOKS = 500
+INDEX_CHUNK_SECONDS = 60
+# Прогресс refresh() — каждые столько книг или секунд.
+PROGRESS_BOOKS = 200
+PROGRESS_SECONDS = 5
+# Столько книг перечитывать — это первое построение (или новая версия
+# отпечатка): в прогрессе — предупреждение, что это надолго.
+LONG_INDEX_BOOKS = 2000
+
+
+INDEX_PROGRESS_PREFIX = "Индекс библиотеки"
+
+
+def index_progress_text(done: int, total: int) -> str:
+    """Строка прогресса индекса для статуса задачи и журнала."""
+    text = f"{INDEX_PROGRESS_PREFIX}: {done:,} из {total:,}".replace(",", " ")
+    if total >= LONG_INDEX_BOOKS and done < total:
+        text += " — читается вся библиотека, первое построение может занять часы"
+    return text
+
+
+# Синхронизация дочитывает индекс сама, только если перечитать не больше
+# стольких байт (обычно — книги, перенесённые с прошлого раза: минуты).
+# Больше — первое построение или новая версия отпечатка: это часы, индекс
+# строится в фоне (LibraryMemory.build_index, команда library_text_index), а
+# синхронизация идёт без проверки по тексту (docs/text-duplicates-design.md).
+SYNC_INDEX_LIMIT_BYTES = 512 * 2**20
+
+
+# Меньше стольких файлов — читаем в своём процессе: запуск процессов дороже.
+PARALLEL_MIN_FILES = 40
+
+
+def _read_one(path: str) -> Tuple[Evidence, Optional[text_fingerprint.TextPrint]]:
+    return read_evidence_and_print(Path(path))
+
+
+def read_many(root: Path, rels: List[str]) -> Iterator[Tuple[Evidence, Optional[text_fingerprint.TextPrint]]]:
+    """read_evidence_and_print для каждого файла, в порядке rels. Отпечаток —
+    работа процессора (~0,1 с на книгу, чтение с диска — доли этого), поэтому
+    при многих файлах — по процессу на ядро: первое построение индекса
+    библиотеки (23 тыс. книг) так идёт в несколько раз быстрее.
+    Процессы не запускаются — читаем по одному, как раньше."""
+    workers = min(os.cpu_count() or 1, 8)
+    pool = None
+    if len(rels) >= PARALLEL_MIN_FILES and workers >= 2:
+        try:
+            from concurrent.futures import ProcessPoolExecutor
+            pool = ProcessPoolExecutor(max_workers=workers)
+        except (OSError, RuntimeError, ImportError, NotImplementedError) as e:
+            _log.warning("library_memory: параллельное чтение недоступно (%s), читаю по одному", e)
+    if pool is None:
+        for rel in rels:
+            yield read_evidence_and_print(root / rel)
+        return
+    with pool:
+        yield from pool.map(_read_one, [str(root / rel) for rel in rels], chunksize=8)
+
+
 @dataclass(frozen=True)
 class TextMatch:
     """Книга библиотеки с общими абзацами выборки (LibraryMemory.text_matches)."""
@@ -245,6 +311,9 @@ CREATE TABLE IF NOT EXISTS orig_codes (
     decided_by TEXT,
     recorded_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+-- Книги, перенесённые в библиотеку без проверки по тексту (индекс строился):
+-- проверяются, когда построение закончится (LibraryMemory.build_index).
+CREATE TABLE IF NOT EXISTS unchecked (path TEXT PRIMARY KEY, added REAL);
 """
 
 _SEP = "\x1f"  # разделитель списков в TEXT-колонках
@@ -255,11 +324,16 @@ class LibraryMemory:
 
     _write_lock = threading.Lock()
 
-    def __init__(self, db_path):
+    def __init__(self, db_path, start_build: Optional[Callable[[], None]] = None):
         self.db_path = str(db_path)
         os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+        # Запуск фонового построения индекса (fb2parser_bridge: отдельный
+        # процесс library_text_index); None — не запускать (тесты, команды).
+        self.start_build = start_build
+        self.build_lock_path = self.db_path + ".build.lock"
+        self.build_status_path = self.db_path + ".build.json"
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.db_path, timeout=30)
@@ -285,12 +359,15 @@ class LibraryMemory:
         return self.record_orig_codes(ev.fingerprint, ev.codes, batch, decided_by)
 
     # ---------- индекс библиотеки ----------
-    def refresh(self, library_root, progress: Optional[Callable[[int, int], None]] = None) -> Dict[str, int]:
+    def refresh(self, library_root, progress: Optional[Callable[[int, int], None]] = None,
+                limit_bytes: Optional[int] = None) -> Dict[str, int]:
         """Синхронизировать таблицы books и prints с файлами библиотеки.
 
         Читаются только новые и изменившиеся (размер, mtime) файлы — и все,
         чей отпечаток текста посчитан старым способом (text_fingerprint.VERSION):
-        первый запуск после появления отпечатков читает всю библиотеку."""
+        первый запуск после появления отпечатков читает всю библиотеку.
+        limit_bytes: прочитать нужно больше — ничего не читается, в ответе
+        pending — сколько книг ждут чтения."""
         root = Path(library_root)
         files: Dict[str, Tuple[int, float]] = {}
         for dirpath, _dirs, names in os.walk(root):
@@ -310,32 +387,183 @@ class LibraryMemory:
         gone_prints = [p for p in printed if p not in files]
         todo = [p for p, sm in files.items()
                 if known.get(p) != sm or printed.get(p) != (*sm, version)]
-        rows, prints = [], []
-        for i, rel in enumerate(todo):
-            if progress and i % 200 == 0:
-                progress(i, len(todo))
-            ev, tp = read_evidence_and_print(root / rel)
-            genre, author, series = parse_library_path(rel)
-            size, mtime = files[rel]
-            rows.append((rel, size, mtime, ev.fingerprint, genre, author, _SEP.join(series), _SEP.join(ev.pubseq)))
-            prints.append((rel, size, mtime, tp))
+        if gone or gone_prints:
+            with self._write_lock, self._connect() as conn:
+                conn.executemany("DELETE FROM books WHERE path = ?", [(p,) for p in gone])
+                for rel in gone_prints:
+                    self._drop_print(conn, rel)
+        total = len(todo)
+        if limit_bytes is not None and sum(files[p][0] for p in todo) > limit_bytes:
+            return {"total": len(files), "updated": 0, "removed": len(set(gone) | set(gone_prints)),
+                    "pending": total}
+        if progress and total:
+            progress(0, total)
+        rows: list = []
+        prints: list = []
+        written = 0
+        last_write = last_progress = time.monotonic()
+        try:
+            for done, (rel, (ev, tp)) in enumerate(zip(todo, read_many(root, todo)), 1):
+                genre, author, series = parse_library_path(rel)
+                size, mtime = files[rel]
+                rows.append((rel, size, mtime, ev.fingerprint, genre, author, _SEP.join(series), _SEP.join(ev.pubseq)))
+                prints.append((rel, size, mtime, tp))
+                now = time.monotonic()
+                if len(rows) >= INDEX_CHUNK_BOOKS or now - last_write >= INDEX_CHUNK_SECONDS:
+                    self._write_index(rows, prints, version)
+                    written += len(rows)
+                    rows, prints, last_write = [], [], now
+                if progress and done < total and (done % PROGRESS_BOOKS == 0 or now - last_progress >= PROGRESS_SECONDS):
+                    progress(done, total)
+                    last_progress = now
+        finally:
+            # Прочитанное до сбоя — тоже в индекс: следующий запуск его не перечитает.
+            if rows:
+                self._write_index(rows, prints, version)
+                written += len(rows)
+        if progress and total:
+            progress(total, total)
+        return {"total": len(files), "updated": written, "removed": len(set(gone) | set(gone_prints)),
+                "pending": 0}
+
+    # ---------- фоновое построение ----------
+    def build_state(self) -> Optional[Dict[str, Any]]:
+        """Индекс сейчас строится (library_text_index держит замок):
+        {done, total, since} или None."""
+        from .sync_lock import lock_holder
+        holder = lock_holder(self.build_lock_path)
+        if holder is None:
+            return None
+        status = self.build_status()
+        return {"done": status.get("done", 0), "total": status.get("total", 0), "since": holder.get("since")}
+
+    def build_status(self) -> Dict[str, Any]:
+        """Файл состояния построения: ход (done, total) и итог последнего
+        (finished, stats, found — дубли среди книг, перенесённых без проверки)."""
+        try:
+            with open(self.build_status_path, encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _write_build_status(self, data: Dict[str, Any]) -> None:
+        tmp = f"{self.build_status_path}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, self.build_status_path)
+        except OSError as e:
+            _log.warning("library_memory: не записано состояние построения: %s", e)
+
+    def refresh_for_sync(self, library_root, progress: Optional[Callable[[int, int], None]] = None
+                         ) -> Tuple[Optional[Dict[str, int]], Optional[Dict[str, Any]]]:
+        """Индекс для проверки по тексту при синхронизации.
+
+        (статистика refresh, None) — индекс готов (дочитано немного, см.
+        SYNC_INDEX_LIMIT_BYTES); (None, состояние) — индекс строится в фоне
+        или читать слишком много (тогда построение запускается): проверку по
+        тексту пропустить, синхронизацию не задерживать. Состояние — done,
+        total, since."""
+        state = self.build_state()
+        if state is None:
+            stats = self.refresh(library_root, progress, limit_bytes=SYNC_INDEX_LIMIT_BYTES)
+            if not stats["pending"]:
+                return stats, None
+            state = {"done": 0, "total": stats["pending"], "since": None}
+            if self.start_build is not None:
+                try:
+                    self.start_build()
+                except Exception:          # не запустилось — построит следующий вызов или команда
+                    _log.exception("library_memory: не запущено построение индекса")
+        return None, state
+
+    def build_index(self, library_root, progress: Optional[Callable[[int, int], None]] = None,
+              owner: str = "library_text_index") -> Dict[str, Any]:
+        """Построить (дочитать) индекс целиком — фоновая команда
+        library_text_index. Под замком: второй построитель получает SyncBusy.
+        Ход — в файл состояния (его показывают «Входящие» и настройки), в
+        конце — проверка книг, перенесённых без проверки по тексту."""
+        from .sync_lock import sync_lock
+        with sync_lock(self.build_lock_path, owner):
+            started = time.time()
+
+            def _progress(done, total):
+                self._write_build_status({"done": done, "total": total, "started": started})
+                if progress:
+                    progress(done, total)
+
+            self._write_build_status({"done": 0, "total": 0, "started": started})
+            stats = self.refresh(library_root, _progress)
+            found = self.check_unchecked()
+            self._write_build_status({"started": started, "finished": time.time(), "stats": stats,
+                                      "found": found})
+        stats["found"] = found
+        return stats
+
+    # ---------- книги, перенесённые без проверки по тексту ----------
+    def add_unchecked(self, paths: Iterable[str]) -> None:
+        rows = [(p, time.time()) for p in paths if p]
+        if rows:
+            with self._write_lock, self._connect() as conn:
+                conn.executemany("INSERT OR IGNORE INTO unchecked(path, added) VALUES (?, ?)", rows)
+
+    def unchecked_count(self) -> int:
+        with self._connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM unchecked").fetchone()[0]
+
+    def check_unchecked(self) -> List[Dict[str, Any]]:
+        """Книги, перенесённые без проверки по тексту, — против полного индекса:
+        [{path, kind, other, share}] — path: книга, текст которой (share %)
+        внутри other («тот же текст» / «входит в»). Ничего не удаляет: решение
+        за человеком (library_text_duplicates). Список проверенных очищается."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT u.path, p.id FROM unchecked u LEFT JOIN prints p ON p.path = u.path"
+                                ).fetchall()
+            samples = {pid: [h for (h,) in conn.execute("SELECT hash FROM print_samples WHERE book = ?", (pid,))]
+                       for _path, pid in rows if pid is not None}
+        found: List[Dict[str, Any]] = []
+        seen: set = set()
+        for path, pid in rows:
+            sample = samples.get(pid) or []
+            if not sample:
+                continue                      # книги уже нет или текст слишком короткий
+            for m in self.text_matches(sample):
+                if m.path == path:
+                    continue
+                kind = text_fingerprint.classify(m.shared, len(sample), m.sampled)
+                if not kind:
+                    continue
+                if kind[1] >= text_fingerprint.INSIDE:        # перенесённая — внутри книги библиотеки
+                    entry = (path, kind[0], m.path, kind[1])
+                elif kind[2] >= text_fingerprint.INSIDE:      # книга библиотеки — внутри перенесённой
+                    entry = (m.path, text_fingerprint.KIND_INSIDE, path, kind[2])
+                else:
+                    continue
+                pair = frozenset((entry[0], entry[2]))
+                if pair in seen:
+                    continue
+                seen.add(pair)
+                found.append({"path": entry[0], "kind": entry[1], "other": entry[2],
+                              "share": round(entry[3] * 100)})
         with self._write_lock, self._connect() as conn:
-            conn.executemany("DELETE FROM books WHERE path = ?", [(p,) for p in gone])
+            conn.executemany("DELETE FROM unchecked WHERE path = ?", [(p,) for p, _pid in rows])
+        return found
+
+    def _write_index(self, rows: list, prints: list, version: int) -> None:
+        """Порция индекса — одной транзакцией: строки books и отпечатки."""
+        with self._write_lock, self._connect() as conn:
             conn.executemany(
                 "INSERT OR REPLACE INTO books(path, size, mtime, fingerprint, genre, author, series, pubseq) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
-            for rel in gone_prints + [p[0] for p in prints]:
-                self._drop_print(conn, rel)
             for rel, size, mtime, tp in prints:
+                self._drop_print(conn, rel)
                 cur = conn.execute(
                     "INSERT INTO prints(path, size, mtime, ver, paras, sampled) VALUES (?, ?, ?, ?, ?, ?)",
                     (rel, size, mtime, version, tp.paras if tp else 0, len(tp.sample) if tp else 0))
                 if tp and tp.comparable:
                     conn.executemany("INSERT INTO print_samples(hash, book) VALUES (?, ?)",
                                      [(h, cur.lastrowid) for h in tp.sample])
-        if progress and todo:
-            progress(len(todo), len(todo))
-        return {"total": len(files), "updated": len(rows), "removed": len(set(gone) | set(gone_prints))}
 
     @staticmethod
     def _drop_print(conn: sqlite3.Connection, rel: str) -> None:

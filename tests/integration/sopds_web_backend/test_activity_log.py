@@ -625,3 +625,31 @@ def test_wrong_confirmation_passwords_are_recorded_and_lock():
     assert not any("secret-guess" in str(e.details) for e in ActivityEvent.objects.all())
     summary = activity.summary_today()
     assert summary["failed"] >= PASSWORD_MAX_FAILURES and summary["locks"] == 1
+
+
+def test_background_text_index_build_is_a_system_event(tmp_path, monkeypatch):
+    """Фоновое построение индекса дублей по тексту (library_text_index
+    --background, docs/text-duplicates-design.md) — событие системы с итогами;
+    второй построитель и построение без изменений — не пишутся."""
+    from fb2parser_core.library_memory import LibraryMemory
+    from fb2parser_core.sync_lock import sync_lock
+    from fb2parser_web import fb2parser_bridge as bridge
+
+    library = tmp_path / "lib"
+    book = library / "Фантастика" / "Иванов Иван" / "Луна.fb2"
+    book.parent.mkdir(parents=True)
+    book.write_text("<FictionBook><body>" + "".join(f"<p>Абзац {i} книги о Луне, длинный и разный.</p>"
+                                                    for i in range(50)) + "</body></FictionBook>", encoding="utf-8")
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"library_path": str(library)}), encoding="utf-8")
+    memory = LibraryMemory(tmp_path / "memory.db")
+    monkeypatch.setattr(bridge, "_config_path", lambda: str(config))
+    monkeypatch.setattr(bridge, "get_library_memory", lambda: memory)
+
+    with sync_lock(memory.build_lock_path, "library_text_index"):
+        call_command("library_text_index", "--background", stdout=io.StringIO())   # уже строится
+    call_command("library_text_index", "--background", stdout=io.StringIO())
+    call_command("library_text_index", stdout=io.StringIO())                        # нечего читать
+    [event] = ActivityEvent.objects.all()
+    assert (event.action, event.category, event.channel) == ("library_index_built", "system", "system")
+    assert event.details["totals"] == ["books: 1", "read: 1"]

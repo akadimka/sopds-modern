@@ -34,6 +34,8 @@
     </div>
 </div>
 
+{% include "fb2parser/index_build_status.html" %}
+
 {% if batch_polls %}{% include "fb2parser/inbox_status.html" with poll=False %}{% else %}{% include "fb2parser/inbox_status.html" %}{% endif %}
 
 {% if runs %}

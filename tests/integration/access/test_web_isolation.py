@@ -284,3 +284,24 @@ def test_foreign_genre_by_id_reveals_nothing(client, lib):
     assert client.get(reverse("opds:genres", kwargs={"section": secret.pk})).status_code in (401, 404)
     client.force_login(users["admin"])
     assert client.get(reverse("web:genre"), {"section": secret.pk}).status_code in (200, 302)
+
+
+def test_catalog_with_more_visible_folders_than_sqlite_variables(client, lib, monkeypatch):
+    """Зеркало, 2026-12-04: у пользователя 44 666 видимых папок, и «Каталоги»
+    (сайт и OPDS) падали с 500 «too many SQL variables» — все id шли в один
+    `id__in`. Теперь в запрос попадают только подпапки открытой папки."""
+    from opds_catalog import visibility
+    from tests.integration.access.test_opds_isolation import _feed
+
+    users, _, boris_cat = lib
+    real = visibility.visible_catalog_ids
+    many = set(range(10**6, 10**6 + 40_000))           # больше предела SQLite (32 766)
+    monkeypatch.setattr(visibility, "visible_catalog_ids",
+                        lambda user: None if (ids := real(user)) is None else ids | many)
+    status, root = _page(client, users["anna"], "catalog")
+    assert status == 200 and "Тайник Бориса" not in root
+    assert "Тайник Бориса" not in _feed(client, users["anna"], "cat_tree", cat_id=boris_cat.parent_id)
+    LibraryShare.objects.create(owner=users["boris"], grantee=users["anna"])
+    visibility.invalidate()
+    _, root = _page(client, users["anna"], "catalog")
+    assert "Тайник Бориса" in root
