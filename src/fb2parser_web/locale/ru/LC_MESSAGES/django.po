@@ -2462,3 +2462,36 @@ msgstr "В библиотеке уже есть: %(lib)s (%(author)s)"
 
 msgid "Compare and decide"
 msgstr "Сравнить и решить"
+
+#, python-format
+msgid "genre written into the book: %(genre)s"
+msgstr "жанр, записанный в книгу: %(genre)s"
+
+msgid "Verdict: another edition of the same book; the library edition is fuller."
+msgstr "Вывод: другое издание той же книги; полнее — библиотечное."
+
+msgid "Verdict: another edition of the same book; the incoming edition is fuller."
+msgstr "Вывод: другое издание той же книги; полнее — пришедшее."
+
+msgid "What to do: delete the incoming book — the library already has it."
+msgstr "Что сделать: удалить пришедшую — в библиотеке она уже есть."
+
+msgid "What to do: delete the incoming book — the library already has a fuller edition. Move it only if you want to keep both editions."
+msgstr "Что сделать: удалить пришедшую — в библиотеке уже есть более полное издание. Переносить — только если нужны оба издания."
+
+msgid "What to do: move the incoming edition as a separate book — it is fuller; the library edition stays, delete it later by hand if it is not needed. If the incoming one is not needed, delete it."
+msgstr "Что сделать: перенести пришедшее издание отдельной книгой — оно полнее; библиотечное останется, его можно удалить потом вручную. Если пришедшее не нужно — удалить его."
+
+msgid "What to do: the library book is being read by someone, so it is not replaced automatically — move the incoming book as a separate one."
+msgstr "Что сделать: библиотечную книгу сейчас кто-то читает, поэтому она не заменяется сама — перенесите пришедшую отдельной книгой."
+
+msgid "What to do: move the incoming book as a separate book — it is a different text (another translation or another work with the same title)."
+msgstr "Что сделать: перенести пришедшую отдельной книгой — это другой текст (другой перевод или другое произведение с тем же названием)."
+
+#, python-format
+msgid "Note: in the library this author is spelled «%(lib_author)s»; the moved book will get a new folder «%(author)s». If it is the same person, merge the spellings in «Series duplicates» afterwards."
+msgstr "Внимание: в библиотеке этот автор записан как «%(lib_author)s», перенесённая книга попадёт в новую папку «%(author)s». Если это один человек — потом объедините написания в «Дублях серий»."
+
+#, python-format
+msgid "Move the incoming edition into the library as a separate book (%(target)s)? The library edition %(lib)s stays: the library will have both editions."
+msgstr "Перенести пришедшее издание в библиотеку отдельной книгой (%(target)s)? Библиотечное издание %(lib)s останется: в библиотеке будут оба издания."

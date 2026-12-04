@@ -252,6 +252,17 @@ class AutosyncJournal:
                         out.setdefault(_slash(n["incoming_file_path"]), n)
         return out
 
+    def decisions_after(self, run_id: int) -> Dict[str, Dict[str, Any]]:
+        """Книги решений во «Входящих» (ручных запусков) после запуска run_id:
+        путь в папке наблюдения → строка самого позднего решения."""
+        out: Dict[str, Dict[str, Any]] = {}
+        with self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            for r in conn.execute("SELECT b.* FROM autosync_books b JOIN autosync_runs r ON r.id = b.run_id "
+                                  "WHERE r.id > ? AND r.mode = ? ORDER BY r.id", (run_id, MODE_MANUAL)):
+                out[r["source"]] = dict(r)
+        return out
+
     def last_run(self, modes: Optional[tuple] = None) -> Optional[Dict[str, Any]]:
         sql, args = "SELECT * FROM autosync_runs", ()
         if modes:
@@ -615,11 +626,21 @@ class AutosyncService:
         # чтение 1 500 файлов папки наблюдения занимало ~90 с на каждое
         # открытие «Входящих» и каждое решение по порции (2026-12-04).
         codes_seen: Dict[tuple, Counter] = defaultdict(Counter)
+        # Решение человека после прогона, которое синхронизация не довела до
+        # конца (оставила книгу), важнее причины из прогона: иначе строка
+        # продолжала говорить «голоса разделились», а книга на самом деле
+        # ждала сверки автора — без объяснения и кнопок (2026-12-04,
+        # «Эксклюзивная классика»).
+        later = self.journal.decisions_after(run["id"])
         for row in self.journal.books(run["id"]):
             if row["outcome"] not in (OUTCOME_PENDING, OUTCOME_KEPT):
                 continue
             if not (root / row["source"]).exists():
                 continue  # уже решено (перемещено) или убрано вручную
+            decided = later.get(row["source"])
+            if decided and decided["outcome"] == OUTCOME_KEPT:
+                row = {**row, "outcome": OUTCOME_KEPT, "blocker": decided["blocker"],
+                       "genre": decided["genre"] or row["genre"], "share": 1.0}
             key = (row["batch"], row["author"], row["series"], row["genre"], row["blocker"])
             unit = units.get(key)
             if unit is None:
@@ -674,7 +695,7 @@ class AutosyncService:
             return None
         return path
 
-    def reconcile_info(self, rel: str) -> Optional[Dict[str, Any]]:
+    def reconcile_info(self, rel: str, genre: str = "") -> Optional[Dict[str, Any]]:
         """Сравнение книги на «сверке автора» с книгой библиотеки — что
         показать человеку до решения. None — заметки нет или файла уже нет."""
         from . import ownership_hooks
@@ -710,9 +731,13 @@ class AutosyncService:
                 info["verdict"] = RECONCILE_SAME
             elif found and found[0] == "inside":
                 info["verdict"] = RECONCILE_INCOMING_INSIDE if found[1] >= found[2] else RECONCILE_LIBRARY_INSIDE
+            elif found:
+                info["verdict"] = RECONCILE_EDITION
+            info["library_fuller"] = b["text_chars"] >= a["text_chars"]
         # куда ляжет при переносе: жанр / автор (существующая папка — с тем же
         # написанием, что подберёт синхронизация) / серия
-        genre, author, series = note.get("genre") or "", note.get("incoming_author") or "", note.get("series") or ""
+        genre = genre or note.get("genre") or ""
+        author, series = note.get("incoming_author") or "", note.get("series") or ""
         info["target"] = "/".join(x for x in (genre, author, series) if x)
         info["target_author_exists"] = bool(genre and author and (library / genre / author).is_dir())
         return info
@@ -809,6 +834,7 @@ def _slash(path: str) -> str:
 RECONCILE_SAME = "same"                    # та же книга
 RECONCILE_INCOMING_INSIDE = "incoming_inside"  # пришедшая внутри библиотечной
 RECONCILE_LIBRARY_INSIDE = "library_inside"    # библиотечная внутри пришедшей
+RECONCILE_EDITION = "edition"              # другое издание: совпадает от половины до 90 %
 RECONCILE_DIFFERENT = "different"          # разные книги
 
 

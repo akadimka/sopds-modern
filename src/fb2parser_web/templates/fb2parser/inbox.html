@@ -172,7 +172,8 @@
                                 <div class="inbox-reconcile-slot"></div>
                             </div>
                             {% endfor %}
-                            {% if u.genre %}<div style="color:var(--text-muted); font-size:0.8rem;">{% blocktrans with genre=u.genre %}suggested: {{ genre }}{% endblocktrans %} ({% widthratio u.share 1 100 %}%)</div>{% endif %}
+                            {% if u.genre and u.blocker == "sync_kept" %}<div style="color:var(--text-muted); font-size:0.8rem;">{% blocktrans with genre=u.genre %}genre written into the book: {{ genre }}{% endblocktrans %}</div>
+                            {% elif u.genre %}<div style="color:var(--text-muted); font-size:0.8rem;">{% blocktrans with genre=u.genre %}suggested: {{ genre }}{% endblocktrans %} ({% widthratio u.share 1 100 %}%)</div>{% endif %}
                         </td>
                         <td>
                             <select name="unit_{{ u.uid }}" style="min-width:12rem; margin:0;">

@@ -1004,7 +1004,19 @@ class SynchronizationService:
                     if self._delete_incoming(record):
                         self.stats['duplicates_other_authors'] = self.stats.get('duplicates_other_authors', 0) + 1
                     continue
-                if len(_matches) == 1:
+                if len(_matches) == 1 and self._library_inside_incoming(record, _matches[0]['file_path']):
+                    # Библиотечная книга целиком внутри пришедшей (пришёл
+                    # сборник «Титан Империи 1-8», в библиотеке — т. 1 с
+                    # неполным составом авторов): не сверка, а пополнение —
+                    # пришедшая идёт обычным путём, вошедшую уберёт
+                    # _drop_library_books_inside_new, владельцы перейдут
+                    # (2026-12-04, решение пользователя: «сама не может понять?»).
+                    _old = _matches[0]
+                    self._log(
+                        f"  [{i+1}] ПОЛНЕЕ БИБЛИОТЕЧНОЙ С ДРУГИМИ АВТОРАМИ: {record.file_path} — "
+                        f"{_old['file_path']} (\"{_old['author']}\") целиком внутри, сверка не нужна"
+                    )
+                elif len(_matches) == 1:
                     _old = _matches[0]
                     self._log(
                         f"  [{i+1}] ТРЕБУЕТ СВЕРКИ: {record.file_path} — "
@@ -2228,6 +2240,29 @@ class SynchronizationService:
         except (OSError, zipfile.BadZipFile):
             return False
         return bool(incoming) and incoming == existing
+
+    def _library_inside_incoming(self, record, library_rel: str) -> bool:
+        """Книга библиотеки почти целиком (от 90 %) внутри поступающей, а
+        поступающая — заметно больше её. Только когда есть индекс текстов
+        (он и уберёт вошедшую после переноса) и вошедшую никто не читает —
+        иначе решает человек на сверке."""
+        if getattr(self, 'memory', None) is None:
+            return False
+        existing_path = self.library_path / Path(library_rel.replace('\\', '/'))
+        if not long_path(existing_path).exists() and existing_path.suffix.lower() == '.fb2':
+            existing_path = existing_path.with_name(existing_path.name + '.zip')  # запись БД — до сжатия
+        try:
+            incoming = text_fingerprint.text_print(read_fb2_bytes(self.last_scan_path / record.file_path))
+            existing = text_fingerprint.text_print(read_fb2_bytes(existing_path))
+        except (OSError, ValueError, zipfile.BadZipFile):
+            return False
+        if not incoming.comparable or not existing.comparable:
+            return False
+        found = text_fingerprint.classify(len(incoming.sample & existing.sample),
+                                          len(incoming.sample), len(existing.sample))
+        if not found or found[2] < text_fingerprint.INSIDE or found[1] >= text_fingerprint.INSIDE:
+            return False        # не внутри; «тот же текст» — дубль, его решает проверка выше
+        return not ownership_hooks.in_use(existing_path)
 
     def _delete_incoming(self, record) -> bool:
         """Удалить поступающий файл-дубль из исходной папки."""

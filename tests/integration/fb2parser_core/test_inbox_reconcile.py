@@ -3,8 +3,9 @@
 Синхронизация держит книгу, если в библиотеке та же серия и название с
 другим составом авторов, а текст не совпал. Во «Входящих» у такой книги —
 сравнение с книгой библиотеки (авторы, размеры, доли общего текста, вывод) и
-кнопки: удалить пришедшую или перенести её в библиотеку — только эту книгу;
-если библиотечная целиком входит в пришедшую, перенос заменяет её.
+кнопки: удалить пришедшую или перенести её в библиотеку — только эту книгу.
+Если библиотечная целиком входит в пришедшую, сверки нет: пришедшая уходит
+сама, вошедшая удаляется (кроме книги, которую кто-то читает).
 """
 import os
 import sqlite3
@@ -16,6 +17,7 @@ import pytest
 from fb2parser_core.autosync_service import (
     MODE_AUTO,
     RECONCILE_DIFFERENT,
+    RECONCILE_EDITION,
     RECONCILE_LIBRARY_INSIDE,
     AutosyncService,
 )
@@ -56,7 +58,7 @@ IVANOV = [("Иван", "Иванов")]
 WITH_PETROV = [("Иван", "Иванов"), ("Пётр", "Петров")]
 
 
-def _setup(tmp_path, monkeypatch, incoming_paras):
+def _setup(tmp_path, monkeypatch, incoming_paras, confidence=0.8):
     """Библиотека: «Звезды 1» Иванова (абзацы «Первый» 0..399); во входящих —
     «Звезды 1» Иванова и Петрова с заданным текстом."""
     lib = tmp_path / "lib"
@@ -89,7 +91,7 @@ def _setup(tmp_path, monkeypatch, incoming_paras):
                           lock_path=str(tmp_path / "sync.lock"), sync_factory=make_sync,
                           compile_fn=lambda *a, **k: {"ok": 0, "fail": 0})
     monkeypatch.setattr(svc.settings, "get_library_path", lambda: str(lib))
-    svc.cfg.update(mode=MODE_AUTO, watch_folder=str(watch), quiet_minutes=30, confidence=0.8,
+    svc.cfg.update(mode=MODE_AUTO, watch_folder=str(watch), quiet_minutes=30, confidence=confidence,
                    telegram_token="", telegram_channel="", telegram_admin_chat="", telegram_proxy="",
                    public_url="")
     skip = tmp_path / "skip.json"
@@ -124,22 +126,32 @@ def test_different_books_get_comparison_and_move_as_separate(tmp_path, monkeypat
     assert len(result.moved) == 1
 
 
-def test_fuller_incoming_book_replaces_the_library_one(tmp_path, monkeypatch):
+def test_fuller_incoming_book_replaces_the_library_one_by_itself(tmp_path, monkeypatch):
+    """Пришёл сборник «Титан Империи 1-8», в библиотеке — т. 1 с неполным
+    составом авторов (2026-12-04): не сверка, а пополнение — сам."""
     svc, lib, watch, library_book, incoming = _setup(
         tmp_path, monkeypatch, [("Первый", range(400)), ("Продолжение", range(400))])
-    unit = _reconcile_unit(svc)
-    rel = unit.files[0]
 
-    info = svc.reconcile_info(rel)
-    assert info["verdict"] == RECONCILE_LIBRARY_INSIDE
-    assert info["library_in_incoming"] == 100 and info["incoming_in_library"] < 90
-    assert info["library"]["in_use"] is False
-
-    assert svc.reconcile_allow_move(rel)
-    result = svc.decide(unit.batch, {unit.uid: unit.genre or "Фантастика"}, only=[rel])
-    assert result.status == "done", result.error
     assert not incoming.exists()
     assert not library_book.exists(), "библиотечная книга входит в пришедшую — синхронизация её убирает"
+    assert not [u for b in svc.inbox() for u in b.units]
+    run = svc.journal.last_run()
+    assert '"reconciliation_notes": []' in run["summary"] and '"removed": true' in run["summary"]
+
+
+def test_fuller_incoming_waits_when_the_library_book_is_being_read(tmp_path, monkeypatch):
+    """Вошедшую книгу кто-то читает — синхронизация её не удалит, решает
+    человек: «Заменить» не предлагается, только перенос отдельной книгой."""
+    from fb2parser_core import ownership_hooks
+    monkeypatch.setattr(ownership_hooks, "in_use", lambda path: True)
+    svc, lib, watch, library_book, incoming = _setup(
+        tmp_path, monkeypatch, [("Первый", range(400)), ("Продолжение", range(400))])
+    rel = _reconcile_unit(svc).files[0]
+
+    info = svc.reconcile_info(rel)
+    assert info["verdict"] == RECONCILE_LIBRARY_INSIDE and info["library"]["in_use"] is True
+    assert info["library_in_incoming"] == 100 and info["incoming_in_library"] < 90
+    assert incoming.exists() and library_book.exists()
 
 
 def test_delete_removes_only_a_book_on_the_author_check(tmp_path, monkeypatch):
@@ -164,8 +176,7 @@ def test_inbox_page_shows_compare_button_and_views_act(tmp_path, monkeypatch, cl
 
     settings.STORAGES = {**settings.STORAGES,
                          "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}}
-    svc, lib, watch, library_book, incoming = _setup(
-        tmp_path, monkeypatch, [("Первый", range(400)), ("Продолжение", range(400))])
+    svc, lib, watch, library_book, incoming = _setup(tmp_path, monkeypatch, [("Второй", range(400))])
     monkeypatch.setattr(bridge, "get_autosync_service", lambda: svc)
     views.inbox_job.reset()
     client.force_login(User.objects.create_superuser("staff", password="Kx7#vQ2!mLp9"))
@@ -175,9 +186,9 @@ def test_inbox_page_shows_compare_button_and_views_act(tmp_path, monkeypatch, cl
     assert reverse("fb2parser:inbox_reconcile") in page and "Иванов Иван - Звезды 1.fb2" in page
 
     panel = client.get(reverse("fb2parser:inbox_reconcile"), {"file": rel, "slot": "1"}).content.decode("utf-8")
-    assert "100%" in panel and 'hx-confirm="' in panel and '"action": "move"' in panel
+    assert "0%" in panel and 'hx-confirm="' in panel and '"action": "move"' in panel
     assert 'hx-target="#inbox-status-1"' in panel
-    assert "Иванов Иван - Звезды 1.fb2" in panel                    # что будет удалено — названо до действия
+    assert "Иванов Иван - Звезды 1.fb2" in panel                    # с какой книгой конфликт — названо до действия
 
     class _SyncThread:
         def __init__(self, target, args=(), daemon=None):
@@ -188,7 +199,7 @@ def test_inbox_page_shows_compare_button_and_views_act(tmp_path, monkeypatch, cl
 
     monkeypatch.setattr(views, "threading", SimpleNamespace(Thread=_SyncThread))
     client.post(reverse("fb2parser:inbox_reconcile"), {"action": "move", "file": rel, "slot": "1"})
-    assert not incoming.exists() and not library_book.exists()
+    assert not incoming.exists() and library_book.exists()           # разные книги — обе в библиотеке
     assert views.inbox_job.get()["moved"] == 1
     event = ActivityEvent.objects.get(action="inbox_reconciled")
     assert event.details["decision"] == "move" and event.details["book"] == os.path.basename(rel)
@@ -216,3 +227,29 @@ def test_delete_view_and_ordinary_user_is_refused(tmp_path, monkeypatch, client,
     assert '"action": "move"' in panel and "Иванов Иван - Звезды 1.fb2" in panel
     done = client.post(reverse("fb2parser:inbox_reconcile"), {"action": "delete", "file": rel}).content.decode("utf-8")
     assert "🗑️" in done and not incoming.exists() and library_book.exists()
+
+
+def test_book_kept_after_a_decision_shows_the_author_check(tmp_path, monkeypatch):
+    """Книга ждала жанра; человек выбрал жанр, а синхронизация оставила её на
+    сверке автора. Раньше строка «Входящих» продолжала говорить «голоса
+    разделились» — без объяснения и кнопок (2026-12-04, «Эксклюзивная классика»)."""
+    svc, lib, watch, library_book, incoming = _setup(tmp_path, monkeypatch, [("Второй", range(400))],
+                                                     confidence=1.01)
+    unit = svc.inbox()[0].units[0]
+    assert unit.blocker != "sync_kept" and not unit.reconcile         # ждёт жанра
+
+    result = svc.decide(unit.batch, {unit.uid: "Фантастика"})
+    assert result.status == "done" and result.kept == 1 and incoming.exists()
+
+    after = _reconcile_unit(svc)
+    assert after.blocker == "sync_kept" and after.genre == "Фантастика"
+    assert after.reconcile[0]["existing_file_path"].endswith("Иванов Иван - Звезды 1.fb2")
+
+
+def test_partly_matching_text_is_another_edition(tmp_path, monkeypatch):
+    svc, lib, watch, library_book, incoming = _setup(
+        tmp_path, monkeypatch, [("Первый", range(300)), ("Иной", range(100))])
+    info = svc.reconcile_info(_reconcile_unit(svc).files[0])
+    assert info["verdict"] == RECONCILE_EDITION
+    assert 50 <= info["incoming_in_library"] < 90 and 50 <= info["library_in_incoming"] < 90
+    assert info["library_fuller"] is True

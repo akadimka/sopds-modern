@@ -32,10 +32,22 @@
         {% if info.verdict == "same" %}{% trans "Verdict: the same book — the incoming one is a duplicate." %}
         {% elif info.verdict == "incoming_inside" %}{% trans "Verdict: the incoming book is part of the library book — it is a duplicate." %}
         {% elif info.verdict == "library_inside" %}{% trans "Verdict: the library book is part of the incoming one — the incoming book is fuller." %}
+        {% elif info.verdict == "edition" and info.library_fuller %}{% trans "Verdict: another edition of the same book; the library edition is fuller." %}
+        {% elif info.verdict == "edition" %}{% trans "Verdict: another edition of the same book; the incoming edition is fuller." %}
         {% else %}{% trans "Verdict: different books with the same series and title." %}{% endif %}
     </strong></div>
+    <div style="margin-bottom:0.4rem;">
+        {% if info.verdict == "same" or info.verdict == "incoming_inside" %}{% trans "What to do: delete the incoming book — the library already has it." %}
+        {% elif info.verdict == "edition" and info.library_fuller %}{% trans "What to do: delete the incoming book — the library already has a fuller edition. Move it only if you want to keep both editions." %}
+        {% elif info.verdict == "edition" %}{% trans "What to do: move the incoming edition as a separate book — it is fuller; the library edition stays, delete it later by hand if it is not needed. If the incoming one is not needed, delete it." %}
+        {% elif info.verdict == "library_inside" %}{% trans "What to do: the library book is being read by someone, so it is not replaced automatically — move the incoming book as a separate one." %}
+        {% else %}{% trans "What to do: move the incoming book as a separate book — it is a different text (another translation or another work with the same title)." %}{% endif %}
+        {% if info.note.incoming_author != info.library.author and not info.target_author_exists %}
+            <div style="color:#e67e22;">{% blocktrans with lib_author=info.library.author author=info.note.incoming_author %}Note: in the library this author is spelled «{{ lib_author }}»; the moved book will get a new folder «{{ author }}». If it is the same person, merge the spellings in «Series duplicates» afterwards.{% endblocktrans %}</div>
+        {% endif %}
+    </div>
 
-    {% if info.verdict == "same" or info.verdict == "incoming_inside" %}
+    {% if info.verdict == "same" or info.verdict == "incoming_inside" or info.verdict == "edition" %}
         {% blocktrans asvar confirm_delete with file=info.incoming.path lib=info.library.path %}Delete the incoming book {{ file }} from the watch folder? The library book {{ lib }} stays as it is.{% endblocktrans %}
     {% else %}
         {% blocktrans asvar confirm_delete with file=info.incoming.path %}The comparison shows these are different books. Delete the incoming book {{ file }} from the watch folder anyway? It cannot be undone.{% endblocktrans %}
@@ -46,7 +58,7 @@
         🗑️ {% trans "Delete the incoming book" %}
     </button>
 
-    {% if info.verdict == "different" or info.verdict == "library_inside" %}
+    {% if info.verdict == "different" or info.verdict == "library_inside" or info.verdict == "edition" %}
         {% if not genre %}
             <span style="color:var(--text-muted);">{% trans "The book has no genre: choose one in the row and synchronize the batch." %}</span>
         {% else %}
@@ -56,6 +68,8 @@
             {% else %}
                 {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Replace the library book with the incoming one? The incoming book is moved into the library ({{ target }}); the library book {{ lib }} is deleted as included in it, its owners are transferred to the new book.{% endblocktrans %}
             {% endif %}
+        {% elif info.verdict == "edition" %}
+            {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Move the incoming edition into the library as a separate book ({{ target }})? The library edition {{ lib }} stays: the library will have both editions.{% endblocktrans %}
         {% else %}
             {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Move the incoming book into the library as a separate book ({{ target }})? The library book {{ lib }} stays: they are different books.{% endblocktrans %}
         {% endif %}

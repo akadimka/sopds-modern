@@ -4180,8 +4180,8 @@ def inbox_reconcile(request):
     rel, slot = data.get("file", ""), data.get("slot", "")
     slot = slot if slot.isdigit() else ""
     if request.method == "GET":
-        info = svc.reconcile_info(rel)
-        _batch, unit, _f = _reconcile_unit(svc, rel) if info else (None, None, None)
+        _batch, unit, _f = _reconcile_unit(svc, rel)
+        info = svc.reconcile_info(rel, genre=unit.genre if unit else "")
         return render(request, "fb2parser/inbox_reconcile.html", {
             "info": info, "file": rel, "slot": slot,
             "genre": (unit.genre if unit else "") or (info["note"].get("genre") if info else ""),
