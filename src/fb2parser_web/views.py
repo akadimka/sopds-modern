@@ -3459,6 +3459,8 @@ def _run_sync_thread():
         unknown_genre_notes = stats.pop("unknown_genre_notes", None) or []
         text_duplicate_notes = stats.pop("text_duplicate_notes", None) or []
         library_inside_notes = stats.pop("library_inside_notes", None) or []
+        # Проверка по тексту пропущена — индекс строится в фоне ({done, total}).
+        text_check_skipped = stats.pop("text_check_skipped", None)
 
         # duplicates_found и duplicates_deleted считают РАЗНОЕ (см.
         # SynchronizationService.stats): duplicates_found — только точные
@@ -3509,7 +3511,8 @@ def _run_sync_thread():
                         genre_conflict_notes=genre_conflict_notes,
                         unknown_genre_notes=unknown_genre_notes,
                         text_duplicate_notes=text_duplicate_notes,
-                        library_inside_notes=library_inside_notes)
+                        library_inside_notes=library_inside_notes,
+                        text_check_skipped=text_check_skipped)
 
     except SyncBusy:
         sync_job.update(error=str(_("Automatic synchronization is running right now — try again in a few minutes.")),
@@ -4080,10 +4083,11 @@ def inbox(request):
     # (рядом с заголовком), общий наверху обновляется вместе с ним
     batch_polls = bool(state.get("running") and state.get("kind") == "decide"
                        and any(b.name == state.get("batch") for b in batches))
+    from .fb2parser_bridge import index_build_view
     return render(request, "fb2parser/inbox.html", _ctx(
         "inbox", _("Inbox"), batches=batches, genres=_inbox_genre_choices(svc),
         autosync=svc.cfg, last_run=last, plan=plan, runs=runs, state=state,
-        batch_polls=batch_polls,
+        batch_polls=batch_polls, index_build=index_build_view(),
     ))
 
 

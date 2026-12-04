@@ -1190,11 +1190,22 @@ def _settings_context(request, sm, active_tab, errors=(), users_error=None, news
         'autosync': {k: v for k, v in autosync.items() if k != 'telegram_token'},
         'telegram_token_tail': autosync['telegram_token'][-4:],
         'notify_candidates': _notify_candidates(autosync) if request.user.is_superuser else [],
+        'index_build': _index_build_view() if request.user.is_superuser else None,
         **_users_context(),
         **_news_context(request, autosync, news_error),
         **_journal_context(request),
         **_reviews_admin_context(),
     }
+
+
+def _index_build_view():
+    """Построение индекса дублей по тексту — строка в разделе автосинхронизации."""
+    try:
+        from fb2parser_web.fb2parser_bridge import index_build_view
+        return index_build_view()
+    except Exception:                      # не мешать странице настроек
+        logging.getLogger(__name__).exception("index build status failed")
+        return None
 
 
 def _notify_candidates(autosync):

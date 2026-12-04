@@ -10,7 +10,8 @@
 («тот же текст», какая остаётся — по правилам). Спорные группы (ничья по
 правилам) не трогаются, пока в файле --keep (путь на строку) не названа
 копия, которую оставить. Перед работой обновляется индекс библиотеки
-(первый раз — вся библиотека, около 40 минут).
+(первый раз — вся библиотека, часы); пока он строится в фоне
+(library_text_index), команда не запускается.
 """
 from pathlib import Path
 
@@ -63,6 +64,10 @@ class Command(BaseCommand):
         try:
             with sync_lock(_sync_lock_path(), "library_text_duplicates", library=library):
                 memory = get_library_memory()
+                building = memory.build_state()
+                if building:
+                    raise CommandError(f"Индекс библиотеки строится в фоне ({building['done']}/{building['total']}) "
+                                       f"— дождитесь конца (страница «Входящие»)")
                 idx = memory.refresh(library, progress=lambda done, total: done % 2000 == 0 and self.stdout.write(
                     f"  индекс: {done}/{total}"))
                 plan = plan_cleanup(memory, keep)

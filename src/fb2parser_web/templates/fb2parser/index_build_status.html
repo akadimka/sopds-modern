@@ -1,0 +1,40 @@
+{% load i18n %}{# Построение индекса дублей по тексту (fb2parser_bridge.index_build_view; docs/text-duplicates-design.md, «Индекс») #}
+{% if index_build.building or index_build.unchecked or index_build.found %}
+<div class="callout {% if index_build.found %}warning{% else %}secondary{% endif %}" style="font-size:0.88rem;" id="index-build-status">
+    {% if index_build.building %}
+    <div>🔎 {% if index_build.building.total %}{% blocktrans with done=index_build.building.done total=index_build.building.total percent=index_build.percent %}The library text index is being built in the background: {{ done }} of {{ total }} books ({{ percent }}%).{% endblocktrans %}{% else %}{% trans "The library text index is being built in the background." %}{% endif %}
+        {% trans "The first build reads the whole library and can take hours. Until it is built, synchronization does not check books for duplicates by text; the moved books will be checked afterwards." %}</div>
+    {% endif %}
+    {% if index_build.unchecked %}
+    <div>{% blocktrans count n=index_build.unchecked %}{{ n }} book moved into the library without a text check — it will be checked once the index is built.{% plural %}{{ n }} books moved into the library without a text check — they will be checked once the index is built.{% endblocktrans %}</div>
+    {% endif %}
+    {% if index_build.found %}
+    <details>
+        <summary style="cursor:pointer;">{% blocktrans count n=index_build.found|length with at=index_build.finished|date:"d.m.Y H:i" %}Books moved without a text check: {{ n }} duplicate by text found (index built {{ at }}){% plural %}Books moved without a text check: {{ n }} duplicates by text found (index built {{ at }}){% endblocktrans %}</summary>
+        <div style="font-size:0.78rem; margin-top:0.3rem;">
+            {% trans "Nothing was deleted. Review these books and remove what is not needed — for example with the library_text_duplicates command (docs/library-cleanup-runbook.md)." %}
+        </div>
+        <div style="overflow-x:auto;">
+        <table class="unstriped" style="font-size:0.78rem; margin-top:0.3rem;">
+            <thead>
+                <tr>
+                    <th>{% trans "Book" %}</th>
+                    <th>{% trans "Already there" %}</th>
+                    <th>{% trans "Text" %}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for f in index_build.found %}
+                <tr>
+                    <td style="overflow-wrap:anywhere;">{{ f.path }}</td>
+                    <td style="overflow-wrap:anywhere;">{{ f.other }}</td>
+                    <td style="white-space:nowrap;">{% if f.kind == "same" %}{% trans "same text" %}{% else %}{% trans "inside" %}{% endif %}, {{ f.share }}%</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        </div>
+    </details>
+    {% endif %}
+</div>
+{% endif %}

@@ -356,10 +356,14 @@ class AutosyncService:
     def build_voter(self, progress: Optional[Callable[[str], None]] = None) -> GenreVoter:
         library = self.settings.get_library_path()
         if library and os.path.isdir(library):
-            stats = self.memory.refresh(library, progress=_index_progress(progress))
-            if progress:
+            # Индекс строится в фоне (первое построение — часы) — голосуем по
+            # тому, что в памяти уже есть, не дожидаясь.
+            stats, building = self.memory.refresh_for_sync(library, progress=_index_progress(progress))
+            if progress and stats:
                 progress(f"Память библиотеки: {stats['total']} книг, обновлено {stats['updated']}, "
                          f"удалено {stats['removed']}")
+            elif progress:
+                progress(f"{index_progress_text(building['done'], building['total'])} — строится в фоне")
         priority = self.settings.get_genre_priority_order()
         return GenreVoter(
             self.memory.build(),
@@ -677,7 +681,8 @@ class AutosyncService:
                 library = self.settings.get_library_path()
                 if library and os.path.isdir(library):
                     # «дополнили серии / новые» — относительно текущей библиотеки
-                    self.memory.refresh(library, progress=_index_progress(progress))
+                    # (индекс строится в фоне — относительно того, что в нём есть)
+                    self.memory.refresh_for_sync(library, progress=_index_progress(progress))
                 known = self.memory.known_series_and_authors()
                 stats, failed = self._assign_and_sync(root, by_genre, hold, {str(batch_dir)}, "user", progress)
                 rows = self._outcome_rows(root, items, stats, failed, result)
@@ -741,6 +746,8 @@ def run_details(known: tuple, stats: Dict[str, Any], rows: List[Dict[str, Any]])
         "moved_present": stats.get("moved_present"),
         "compile_failed": compile_result.get("fail", 0),
         "compile_error": bool(compile_result.get("error")),
+        # проверка по тексту пропущена: индекс строился ({done, total, since})
+        "text_check_skipped": stats.get("text_check_skipped"),
     }
 
 

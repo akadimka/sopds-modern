@@ -62,7 +62,7 @@ def test_interrupted_build_keeps_read_books_and_resumes(tmp_path, monkeypatch):
     assert _indexed(memory) == (5, 5)
 
     monkeypatch.setattr(library_memory, "read_many", real)
-    assert memory.refresh(lib) == {"total": 7, "updated": 2, "removed": 0}
+    assert memory.refresh(lib) == {"total": 7, "updated": 2, "removed": 0, "pending": 0}
     assert _indexed(memory) == (7, 7)
     assert memory.refresh(lib)["updated"] == 0
 

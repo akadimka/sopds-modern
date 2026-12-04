@@ -2835,3 +2835,11 @@ msgstr "%(n)s (без ограничений)"
 #: sopds_web_backend (download limits)
 msgid "A book counts once a month — when you first download it, open it in the reader or get it in Telegram. Books you have already taken this month do not count again."
 msgstr "Книга считается один раз в месяц — когда вы впервые скачиваете её, открываете в читалке или получаете в Telegram. Уже взятые в этом месяце книги повторно не считаются."
+
+#: sopds_web_backend/activity.py
+msgid "Library text index built"
+msgstr "Построен индекс текстов библиотеки"
+
+#: sopds_web_backend/activity.py
+msgid "Minutes"
+msgstr "Минут"

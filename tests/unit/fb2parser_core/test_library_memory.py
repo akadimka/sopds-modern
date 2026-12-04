@@ -106,8 +106,8 @@ def test_refresh_build_and_incremental_update(tmp_path):
     with zipfile.ZipFile(zpath, "w") as z:
         z.writestr("3.fb2", _fb2(genres=["Детектив"], text=_TEXT + "3"))
     memory = LibraryMemory(tmp_path / "mem.db")
-    assert memory.refresh(lib) == {"total": 3, "updated": 3, "removed": 0}
-    assert memory.refresh(lib) == {"total": 3, "updated": 0, "removed": 0}
+    assert memory.refresh(lib) == {"total": 3, "updated": 3, "removed": 0, "pending": 0}
+    assert memory.refresh(lib) == {"total": 3, "updated": 0, "removed": 0, "pending": 0}
 
     # исходные коды книги «1» — из порции, где она была до синхронизации
     fp = read_evidence(a).fingerprint

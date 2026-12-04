@@ -125,6 +125,7 @@ ACTIONS = {
     # Система.
     "scan_finished": Action(SYSTEM, _lazy("Library scan")),
     "autosync_finished": Action(SYSTEM, _lazy("Automatic synchronization")),
+    "library_index_built": Action(SYSTEM, _lazy("Library text index built")),
     "ratings_site_down": Action(SYSTEM, _lazy("Ratings site is not responding")),
     "ratings_failed": Action(SYSTEM, _lazy("Ratings loading crashed")),
 }
@@ -212,6 +213,7 @@ DETAIL_LABELS = {
     "mode": _lazy("Mode"),
     "trigger": _lazy("Started by"),
     "rating": _lazy("Rating"),
+    "minutes": _lazy("Minutes"),
 }
 
 _SECRET_WORDS = ("password", "passwd", "token", "code", "secret", "cookie", "session", "key")

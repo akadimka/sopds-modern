@@ -390,6 +390,7 @@
         {% if not can_edit_exec_fields %}
         <div class="s-hint">{% trans "Only a superuser can change these settings." %}</div>
         {% endif %}
+        {% if index_build %}{% include "fb2parser/index_build_status.html" %}{% endif %}
     </div>
 
     <div class="s-field">

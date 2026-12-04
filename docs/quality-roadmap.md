@@ -332,8 +332,6 @@ with embedded author names" в `pass4_consensus.py`) на этот случай 
 
 - Чистка библиотеки, шаг 3 — `docs/library-cleanup-runbook.md`.
 - Не-FB2 файлы в папке наблюдения — `docs/watch-folder-other-formats.md`.
-- Индекс дублей по тексту: построение при обновлении, а не при первой
-  синхронизации — `docs/text-duplicates-design.md`, «Открытое».
 
 ## Указатель багов
 
