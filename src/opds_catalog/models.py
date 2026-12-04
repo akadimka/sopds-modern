@@ -94,6 +94,10 @@ class Book(models.Model):
     # латиницы, как и у search_title. Заполняется в save().
     search_filename = models.CharField(max_length=SIZE_BOOK_FILENAME, default="")
     annotation = models.CharField(max_length=SIZE_BOOK_ANNOTATION)
+    # Аннотация уже читалась из файла нынешним разборщиком: пустая — значит,
+    # в файле её нет, и полный скан не перечитывает книгу снова (раньше
+    # каждая книга без аннотации разбиралась целиком при каждом скане).
+    annotation_checked = models.BooleanField(default=False)
     lang_code = models.IntegerField(null=False, default=9, db_index=True)
     avail = models.IntegerField(null=False, default=0, db_index=True)
     authors = models.ManyToManyField("Author", through="bauthor")

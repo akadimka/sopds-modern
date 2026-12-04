@@ -449,6 +449,34 @@ def addcattree(cat_name: str, archive: int = 0, size: int = 0) -> Catalog:
 scan_logger = logging.getLogger("scanner")
 
 
+def book_key(name: str, path: str) -> tuple:
+    """Ключ книги, как его ищет findbook (имя и путь, обрезанные по полю)."""
+    return name[:SIZE_BOOK_FILENAME], path[:SIZE_BOOK_PATH]
+
+
+def known_books() -> dict:
+    """Все книги каталога одним запросом — для полного скана:
+    book_key → (id, filesize, перечитать ли аннотацию). Ключ с несколькими
+    записями — None: такую книгу скан ищет через findbook, как раньше."""
+    retry = set(Book.objects.filter(annotation="", annotation_checked=False).values_list("id", flat=True))
+    known: dict = {}
+    for pk, name, path, size in Book.objects.values_list("id", "filename", "path", "filesize").iterator():
+        key = (name, path)
+        known[key] = None if key in known else (pk, size, pk in retry)
+    return known
+
+
+MARK_FOUND_CHUNK = 500
+
+
+def mark_found(ids) -> None:
+    """Книги найдены сканом (avail=2) — одним UPDATE на порцию, как
+    findbook(setavail=1) по одной."""
+    ids = list(ids)
+    for i in range(0, len(ids), MARK_FOUND_CHUNK):
+        Book.objects.filter(id__in=ids[i:i + MARK_FOUND_CHUNK]).update(avail=2)
+
+
 def findbook(name: str, path: str, setavail=0) -> Book | None:
     # Здесь специально не делается проверка avail, т.к. если удаление было логическим,
     # а книга была восстановлена в своем старом месте
@@ -485,6 +513,7 @@ def addbook(
         title=title[:SIZE_BOOK_TITLE],
         search_title=title.upper()[:SIZE_BOOK_TITLE],
         annotation=p(annotation, SIZE_BOOK_ANNOTATION),
+        annotation_checked=True,
         docdate=docdate[:SIZE_BOOK_DOCDATE],
         lang=lang[:SIZE_BOOK_LANG],
         cat_type=archive,
@@ -504,7 +533,9 @@ def refreshbook(book, title, annotation, size):
     if annotation:
         book.annotation = p(annotation, SIZE_BOOK_ANNOTATION)
     book.filesize = size
-    book.save(update_fields=["title", "search_title", "lang_code", "annotation", "filesize"])
+    book.annotation_checked = True
+    book.save(update_fields=["title", "search_title", "lang_code", "annotation", "filesize",
+                             "annotation_checked"])
 
 
 def addauthor(full_name):
