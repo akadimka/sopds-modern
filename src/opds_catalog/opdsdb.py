@@ -412,6 +412,13 @@ def inpx_skip(arcpath, arcsize):
     return 0
 
 
+def set_cat_size(catalog: Catalog, size: int) -> None:
+    """Размер архива в каталоге — тот, что сейчас на диске (см. arc_skip)."""
+    if catalog.cat_size != size:
+        Catalog.objects.filter(pk=catalog.pk).update(cat_size=size)
+        catalog.cat_size = size
+
+
 def findcat(cat_name: str) -> Catalog | None:
     """Поиск каталога по его имени в базе данных"""
     (head, tail) = os.path.split(cat_name)

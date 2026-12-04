@@ -144,3 +144,29 @@ def test_rescan_of_unchanged_archives_does_not_query_per_archive(tmp_path, overr
     assert scanner.arch_skipped == 28 and scanner.arch_scanned == 2
     assert scanner.books_added == 2 and scanner.books_deleted == 1
     assert Book.objects.filter(avail=2).count() == 31
+
+
+@pytest.mark.django_db
+def test_changed_archive_is_rescanned_once(tmp_path, override_config):
+    """fb2parser переписал архив (жанр, пересжатие): размер другой — скан его
+    разбирает и записывает новый размер. Раньше размер в каталоге не
+    обновлялся, и архив разбирался на каждом полном скане (зеркало,
+    2026-12-04: 1 348 архивов каждый раз)."""
+    import zipfile
+
+    from opds_catalog.models import Catalog
+
+    opdsdb.clear_all()
+    [z] = _zip_books(tmp_path, 1)
+    with override_config(SOPDS_ROOT_LIB=str(tmp_path), SOPDS_ZIPSCAN=True):
+        opdsScanner().scan_all()
+        content = zipfile.ZipFile(z).read("Книга 0.fb2")
+        with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:      # пересжат — тот же текст, другой размер
+            zf.writestr("Книга 0.fb2", content)
+        first, second = opdsScanner(), opdsScanner()
+        first.scan_all()
+        second.scan_all()
+    assert (first.arch_scanned, first.arch_skipped) == (1, 0)
+    assert (second.arch_scanned, second.arch_skipped) == (0, 1)
+    assert Catalog.objects.get(cat_name=z.name).cat_size == z.stat().st_size
+    assert Book.objects.filter(avail=2).count() == 1

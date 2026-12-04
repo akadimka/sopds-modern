@@ -362,6 +362,12 @@ class opdsScanner:
                         )
                         zip_process_error = 1
                 z.close()
+                if not zip_process_error:
+                    # Архив изменился (fb2parser поправил теги, пересжал) —
+                    # новый размер в каталог: иначе arc_skip считает его
+                    # изменившимся на каждом полном скане и разбирает снова
+                    # (на зеркале 2026-12-04 — 1 348 архивов каждый раз).
+                    opdsdb.set_cat_size(cat, zsize)
                 self.arch_scanned += 1
             except zipfile.BadZipFile as e:
                 self.logger.error(
