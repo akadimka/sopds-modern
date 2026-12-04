@@ -57,7 +57,13 @@ def get_catalogs_query(root: Catalog | None, *, user) -> QuerySet[Catalog, Catal
     """
     query = Catalog.objects.filter(parent=root)
     visible = visibility.visible_catalog_ids(user)
-    return query if visible is None else query.filter(id__in=visible)
+    if visible is None:
+        return query
+    # Только подпапки этой папки: все видимые id в `id__in` превышали предел
+    # переменных SQLite (зеркало, 2026-12-04: 44 666 папок — «Каталоги» у
+    # пользователя падали с 500).
+    children = set(query.values_list("id", flat=True))
+    return query.filter(id__in=sorted(children & visible))
 
 
 def get_books_query(catalog: Catalog, *, user) -> QuerySet[Book, Book]:
