@@ -612,7 +612,7 @@ wheels = [
 
 [[package]]
 name = "sopds-modern"
-version = "2.58.1"
+version = "2.58.2"
 source = { virtual = "." }
 dependencies = [
     { name = "apscheduler" },
