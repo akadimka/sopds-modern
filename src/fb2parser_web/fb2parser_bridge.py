@@ -42,6 +42,11 @@ def _series_check_path() -> str:
     return os.path.join(_FB2_SETTINGS_DIR, "series_check.json")
 
 
+def _series_check_cache_path() -> str:
+    """Кэш «Дублей серий»: число символов и тома книг по файлу (series_check.BookStats)."""
+    return os.path.join(_FB2_SETTINGS_DIR, "series_check_cache.db")
+
+
 def _sync_lock_path() -> str:
     """Общая блокировка ручной синхронизации и автосинхронизации (sync_lock)."""
     return os.path.join(_FB2_SETTINGS_DIR, "sync.lock")

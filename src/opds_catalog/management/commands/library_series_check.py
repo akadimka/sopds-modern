@@ -23,7 +23,8 @@ class Command(BaseCommand):
 
     def handle(self, *args, csv_path=None, **options):
         translation.activate("en")
-        report = series_check.check(config.SOPDS_ROOT_LIB)
+        from fb2parser_web.fb2parser_bridge import _series_check_cache_path
+        report = series_check.check(config.SOPDS_ROOT_LIB, cache_path=_series_check_cache_path())
         out = self.stdout.write
         t = report["totals"]
         out(f"Books: {t['books']}; series with a compilation: {t['series_with_compilation']}; "

@@ -100,3 +100,40 @@ def test_command_is_read_only(library, tmp_path_factory, override_config, capsys
     assert out_csv.read_text(encoding="utf-8").count("\n") == 10           # заголовок + 9 книг
     assert sorted((p.relative_to(library), p.stat().st_mtime) for p in library.rglob("*") if p.is_file()) == before
     assert Book.objects.count() == books
+
+
+def test_text_chars_counts_as_before():
+    """text_chars (2026-12-04) — без ленивого regex по картинкам и без
+    построения строки с пробелами, а число то же, что у прежних трёх re.sub."""
+    import re
+
+    def old(xml):
+        body = re.sub(r"<binary.*?</binary>", "", xml or "", flags=re.S)
+        return len(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)))
+
+    samples = [
+        "", "   ", "текст", "  <p>Начало</p>\n\n<p> конец </p>  ",
+        '<body><p>Глава</p></body><binary id="a">QUJD\nREVG</binary><binary id="b">x</binary> хвост ',
+        '<p>до</p><binary id="a">без закрывающего тега <p>после</p>',
+        '<binary>a</binary><binary>b</binary>\t<p>и ещё текст</p>　',
+        _fb2("Заголовок", "слово  \n\t слово" * 50),
+    ]
+    for xml in samples:
+        assert series_check.text_chars(xml) == old(xml), xml
+
+
+def test_second_report_uses_the_cache_and_reads_only_what_it_needs(library, tmp_path, monkeypatch):
+    """Кэш числа символов и томов (BookStats) — повторный отчёт не читает
+    неизменившиеся файлы; книга, вид которой ясен по названию («уже в
+    компиляции», «сборник»), не читается вовсе. Отчёт тот же."""
+    plain = series_check.check(str(library))
+    reads = []
+    real = series_check.read_book
+    monkeypatch.setattr(series_check, "read_book", lambda root, book: reads.append(book.title) or real(root, book))
+    cache = str(tmp_path / "cache.db")
+    first = series_check.check(str(library), cache_path=cache)
+    assert first == plain
+    assert "Середина" not in reads and "Ник [Иван Петров]. Хроники 1-5" not in reads
+    reads.clear()
+    assert series_check.check(str(library), cache_path=cache) == plain
+    assert reads == []

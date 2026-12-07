@@ -3680,11 +3680,11 @@ def _run_series_check_thread(root):
 
     from opds_catalog import series_check as sc
 
-    from .fb2parser_bridge import _series_check_path
+    from .fb2parser_bridge import _series_check_cache_path, _series_check_path
     db.connections.close_all()
     try:
         report = sc.check(root, progress=lambda done, total, current: series_check_job.update(
-            processed=done, total=total, current=current))
+            processed=done, total=total, current=current), cache_path=_series_check_cache_path())
         payload = {"created": timezone.now().isoformat(), "root": root, "report": report}
         tmp = _series_check_path() + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:

@@ -12,8 +12,10 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
+import sqlite3
 import zipfile
 from collections import Counter, defaultdict
 from typing import Callable, Optional
@@ -96,9 +98,86 @@ def volume_titles(xml: str) -> list:
     return [re.sub(r"^\d+\.\s*", "", re.sub(r"<[^>]+>", "", t)).strip() for t in titles]
 
 
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _strip_binaries(xml: str) -> str:
+    """То же, что re.sub(r"<binary.*?</binary>", "", xml, flags=re.S), но
+    поиском подстрок: ленивое .*? шло по base64 картинок посимвольно —
+    у сборников с иллюстрациями это были десятки секунд (зеркало, 2026-12-04)."""
+    parts, pos = [], 0
+    while True:
+        start = xml.find("<binary", pos)
+        if start < 0:
+            break
+        end = xml.find("</binary>", start + len("<binary"))
+        if end < 0:
+            break                    # без закрывающего тега дальше совпадений нет — как у re.sub
+        parts.append(xml[pos:start])
+        pos = end + len("</binary>")
+    if not parts:
+        return xml
+    parts.append(xml[pos:])
+    return "".join(parts)
+
+
+def _collapsed_len(text: str) -> int:
+    """Длина текста после re.sub(r"\\s+", " ", text) — без построения строки."""
+    words = text.split()
+    if not words:
+        return 1 if text else 0
+    return sum(map(len, words)) + len(words) - 1 + text[0].isspace() + text[-1].isspace()
+
+
 def text_chars(xml: str) -> int:
-    body = re.sub(r"<binary.*?</binary>", "", xml or "", flags=re.S)
-    return len(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)))
+    """Число символов текста: без картинок, разметки и повторных пробелов."""
+    return _collapsed_len(_TAG.sub(" ", _strip_binaries(xml or "")))
+
+
+class BookStats:
+    """Число символов и названия томов книги — с кэшем по файлу (путь,
+    размер, время изменения): повторный отчёт не читает неизменившиеся
+    сборники (cache_path=None — без кэша)."""
+
+    def __init__(self, root: str, cache_path: Optional[str] = None):
+        self.root = root
+        self.conn = None
+        if cache_path:
+            try:
+                self.conn = sqlite3.connect(cache_path, timeout=30)
+                self.conn.execute("CREATE TABLE IF NOT EXISTS stats (key TEXT PRIMARY KEY, chars INTEGER, "
+                                  "volumes TEXT)")
+            except sqlite3.Error:
+                self.conn = None
+
+    def _key(self, book) -> Optional[str]:
+        path = os.path.join(self.root, book.path)
+        if not path.lower().endswith(".zip"):
+            path = os.path.join(path, book.filename)
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return json.dumps([book.path, book.filename, st.st_size, st.st_mtime_ns], ensure_ascii=False)
+
+    def get(self, book) -> tuple:
+        """(число символов или None — не прочитана, названия томов)."""
+        key = self._key(book) if self.conn is not None else None
+        if key is not None:
+            row = self.conn.execute("SELECT chars, volumes FROM stats WHERE key = ?", (key,)).fetchone()
+            if row:
+                return row[0], json.loads(row[1])
+        xml = read_book(self.root, book)
+        stats = (text_chars(xml), volume_titles(xml)) if xml else (None, [])
+        if key is not None:
+            self.conn.execute("INSERT OR REPLACE INTO stats(key, chars, volumes) VALUES (?, ?, ?)",
+                              (key, stats[0], json.dumps(stats[1], ensure_ascii=False)))
+        return stats
+
+    def close(self) -> None:
+        if self.conn is not None:
+            self.conn.commit()
+            self.conn.close()
 
 
 def suffix_count(book) -> Optional[int]:
@@ -108,16 +187,22 @@ def suffix_count(book) -> Optional[int]:
     return int(m.group(2)) if m.group(2) else SUFFIX_WORDS[m.group(1).lower()]
 
 
-def classify(book, xml: Optional[str], comp, comp_vols: list, comp_avg_chars: int) -> str:
-    """Вид книги рядом с компиляцией серии (ключ KINDS)."""
+def classify(book, chars, comp, comp_vols: list, comp_avg_chars: int) -> str:
+    """Вид книги рядом с компиляцией серии (ключ KINDS). chars — число
+    символов книги (None — файл не прочитан) или функция, которая его
+    вернёт: файл читается, только если без него вид не определить."""
     title = book.title or ""
     t = norm(title)
     vol_norms = [norm(v) for v in comp_vols]
     if t and any(t == v or (len(t) > 6 and len(v) > 6 and (t in v or v in t)) for v in vol_norms):
         return "in_compilation"
-    chars = text_chars(xml) if xml else 0
-    if OMNIBUS.search(title) or OMNIBUS.search(book.filename or "") or (
-            comp_avg_chars and chars > OMNIBUS_FACTOR * comp_avg_chars):
+    if OMNIBUS.search(title) or OMNIBUS.search(book.filename or ""):
+        return "omnibus"
+    if callable(chars):
+        chars = chars()
+    read = chars is not None
+    chars = chars or 0
+    if comp_avg_chars and chars > OMNIBUS_FACTOR * comp_avg_chars:
         return "omnibus"
     if genre_of(book) != genre_of(comp):
         return "other_genre"
@@ -127,7 +212,7 @@ def classify(book, xml: Optional[str], comp, comp_vols: list, comp_avg_chars: in
         return "probable_duplicate" if max(numbers) <= covered else "beyond"
     if OUTSIDE_NUMBERING.search(book.filename or ""):
         return "outside_numbering"
-    if SHORT.search(title) or (xml and chars < SMALL_CHARS):
+    if SHORT.search(title) or (read and chars < SMALL_CHARS):
         return "small"
     if NUMBER_IN_TITLE.search(title):
         return "number_in_title"
@@ -184,9 +269,11 @@ def alias_variants(alias: str, name: str, folders: list) -> set:
     return {v.strip() for v in variants if v.strip()}
 
 
-def check(root: str, books=None, progress: Optional[Callable[[int, int, str], None]] = None) -> dict:
+def check(root: str, books=None, progress: Optional[Callable[[int, int, str], None]] = None,
+          cache_path: Optional[str] = None) -> dict:
     """Отчёт по библиотеке. `books` — книги каталога (по умолчанию все
-    доступные); `progress(processed, total, current)` — для страницы."""
+    доступные); `progress(processed, total, current)` — для страницы;
+    `cache_path` — кэш числа символов и томов (BookStats)."""
     from opds_catalog.models import Book
 
     if books is None:
@@ -203,6 +290,7 @@ def check(root: str, books=None, progress: Optional[Callable[[int, int, str], No
 
     with_comp = [(k, g) for k, g in groups.items() if any(suffix_count(b) for b in g)]
     result, kind_counts = [], Counter()
+    stats = BookStats(root, cache_path)
     for done, (key, group) in enumerate(with_comp, 1):
         comps = [b for b in group if suffix_count(b)]
         comp = max(comps, key=lambda b: b.registerdate)
@@ -212,12 +300,11 @@ def check(root: str, books=None, progress: Optional[Callable[[int, int, str], No
         extra_comps = [b for b in comps if b is not comp]           # вторая «наша» компиляция той же серии
         if not extras_books and not extra_comps:
             continue
-        comp_xml = read_book(root, comp)
-        vols = volume_titles(comp_xml)
-        avg = text_chars(comp_xml) // len(vols) if comp_xml and vols else 0
+        comp_chars, vols = stats.get(comp)
+        avg = comp_chars // len(vols) if comp_chars is not None and vols else 0
         extras = []
         for b in extras_books:
-            kind = classify(b, read_book(root, b), comp, vols, avg)
+            kind = classify(b, lambda b=b: stats.get(b)[0], comp, vols, avg)
             kind_counts[kind] += 1
             extras.append({**_book_row(b), "kind": kind})
         for b in extra_comps:
@@ -228,6 +315,8 @@ def check(root: str, books=None, progress: Optional[Callable[[int, int, str], No
             "compilation": {**_book_row(comp), "volumes": vols}, "issues": compilation_issues(comp, vols),
             "extras": sorted(extras, key=lambda e: list(KINDS).index(e["kind"])),
         })
+
+    stats.close()
 
     genre_splits = []
     for key, group in groups.items():
