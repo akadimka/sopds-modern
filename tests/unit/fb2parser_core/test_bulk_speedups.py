@@ -130,17 +130,25 @@ def test_description_head_is_prefix_of_full_xml(tmp_path):
 
 
 def test_index_parallel_read_keeps_order(tmp_path, monkeypatch):
+    """Обычные .fb2 и .fb2.zip вперемешку (как на серверах) — в порядке списка."""
+    import zipfile
+
     rels = []
     for i in range(12):
-        rel = f"Жанр/Автор/Книга {i}.fb2"
+        content = _fb2(f"Книга {i}", body_paras=40 + i * 30)
+        rel = f"Жанр/Автор/Книга {i}.fb2" + (".zip" if i % 2 else "")
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(_fb2(f"Книга {i}", body_paras=40 + i * 30))
+        if i % 2:
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr(f"Книга {i}.fb2", content)
+        else:
+            path.write_bytes(content)
         rels.append(rel)
     sequential = [tp for _ev, tp in (library_memory.read_evidence_and_print(tmp_path / r) for r in rels)]
     monkeypatch.setattr(library_memory, "PARALLEL_MIN_FILES", 2)
     parallel = [tp for _ev, tp in library_memory.read_many(tmp_path, rels)]
-    assert parallel == sequential
+    assert parallel == sequential and all(tp is not None and tp.paras for tp in parallel)
     assert [tp.paras for tp in parallel] == sorted(tp.paras for tp in parallel)
 
 

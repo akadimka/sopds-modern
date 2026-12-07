@@ -137,3 +137,28 @@ def test_second_report_uses_the_cache_and_reads_only_what_it_needs(library, tmp_
     reads.clear()
     assert series_check.check(str(library), cache_path=cache) == plain
     assert reads == []
+
+
+def test_book_stats_cache_for_a_book_inside_an_archive(tmp_path, monkeypatch):
+    """Книга в .fb2.zip (path — архив, filename — файл в нём): кэш по размеру и
+    времени архива; переписанный архив читается заново."""
+    import zipfile
+    from types import SimpleNamespace
+
+    folder = tmp_path / "Фантастика" / "Петров Иван"
+    folder.mkdir(parents=True)
+    archive = folder / "Книга.fb2.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("Книга.fb2", _fb2("Книга"))
+    book = SimpleNamespace(path=os.path.join("Фантастика", "Петров Иван", "Книга.fb2.zip"), filename="Книга.fb2")
+    reads = []
+    real = series_check.read_book
+    monkeypatch.setattr(series_check, "read_book", lambda root, b: reads.append(1) or real(root, b))
+    stats = series_check.BookStats(str(tmp_path), str(tmp_path / "cache.db"))
+    chars, vols = stats.get(book)
+    assert chars == series_check.text_chars(_fb2("Книга")) and vols == []
+    assert stats.get(book) == (chars, []) and len(reads) == 1           # второй раз — из кэша
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:       # архив переписан
+        zf.writestr("Книга.fb2", _fb2("Книга", LONG * 2))
+    assert stats.get(book)[0] > chars and len(reads) == 2
+    stats.close()

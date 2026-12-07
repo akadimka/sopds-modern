@@ -170,3 +170,33 @@ def test_changed_archive_is_rescanned_once(tmp_path, override_config):
     assert (second.arch_scanned, second.arch_skipped) == (0, 1)
     assert Catalog.objects.get(cat_name=z.name).cat_size == z.stat().st_size
     assert Book.objects.filter(avail=2).count() == 1
+
+
+@pytest.mark.django_db
+def test_plain_books_and_archives_in_one_scan(tmp_path, override_config):
+    """Обычные .fb2 и .fb2.zip вперемешку в одной папке (так на зеркале):
+    повторный скан без запросов на каждую книгу и архив; изменённый файл и
+    изменённый архив перечитываются, остальное — нет."""
+    import zipfile
+
+    opdsdb.clear_all()
+    plain = _write(tmp_path, 10)
+    zips = _zip_books(tmp_path, 10)                # та же папка «Фантастика/…»
+    with override_config(SOPDS_ROOT_LIB=str(tmp_path), SOPDS_ZIPSCAN=True, SOPDS_DELETE_LOGICAL=True):
+        opdsScanner().scan_all()
+        assert Book.objects.count() == 20
+        scanner = opdsScanner()
+        with CaptureQueriesContext(connection) as ctx:
+            scanner.scan_all()
+        assert (scanner.books_skipped, scanner.arch_skipped, scanner.books_added) == (10, 10, 0)
+        assert len(ctx.captured_queries) < 20
+
+        plain[0].write_text(_FB2.format(title="Книга 0, исправленная", ann=""), encoding="utf-8")
+        with zipfile.ZipFile(zips[0], "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("Книга 0.fb2", _FB2.format(title="Книга 0 из архива, исправленная", ann=""))
+        scanner = opdsScanner()
+        scanner.scan_all()
+    assert (scanner.books_refreshed, scanner.arch_scanned, scanner.arch_skipped) == (2, 1, 9)
+    assert Book.objects.filter(avail=2).count() == 20 and Book.objects.count() == 20
+    assert set(Book.objects.filter(title__contains="исправленная").values_list("title", flat=True)) == {
+        "Книга 0, исправленная", "Книга 0 из архива, исправленная"}
