@@ -202,3 +202,31 @@ def test_telegram_not_configured_keeps_news(site, tmp_path):
     response = client.post(reverse("web:news_create"), {"title": "Без канала", "telegram": "on"})
     assert response.status_code == 422 and News.objects.filter(title="Без канала", telegram_sent=None).exists()
     assert sent == []
+
+
+def test_book_days_come_from_the_visibility_cache(site):
+    """Поступления по дням и подробности дня — в кэше видимости (2026-12-04:
+    группировка всех видимых книг по дням была заметной частью каждой
+    главной страницы). Новость суперпользователя — сразу, новая книга — после
+    сброса кэша видимости (его сбрасывает любое изменение владения и скан)."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from opds_catalog import visibility
+
+    client, root, _ = site
+    _book("Первая", DAY1)
+    _main(client)
+    with CaptureQueriesContext(connection) as ctx:
+        items, _ = _main(client)
+    assert [i.total for i in items] == [1]
+    # группировка по дням и книги дня (TruncDate / added_on) — из кэша, не из базы
+    assert not any("cast_date(\"opds_catalog_book\".\"registerdate\"" in q["sql"] for q in ctx.captured_queries)
+
+    News.objects.create(title="Объявление", text="Текст", created=DAY2 + timedelta(days=1), author=root)
+    _book("Вторая", DAY2)
+    items, _ = _main(client)
+    assert [i.kind for i in items] == ["post", "books"]                          # новость — сразу, книга — после сброса
+    visibility.invalidate()
+    items, _ = _main(client)
+    assert [(i.kind, getattr(i, "total", None)) for i in items] == [("post", None), ("books", 1), ("books", 1)]

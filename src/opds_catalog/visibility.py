@@ -134,6 +134,18 @@ def invalidate() -> None:
         cache.set(_GENERATION_KEY, 1, None)
 
 
+def cached(kind: str, user, compute):
+    """Значение, зависящее от видимых пользователю книг (поступления на
+    главной и т. п.), — в том же кэше, что счётчики и папки: CACHE_SECONDS,
+    сброс — invalidate() (владение, доступ, скан)."""
+    key = _cache_key(kind, user)
+    value = cache.get(key)
+    if value is None:
+        value = compute()
+        cache.set(key, value, CACHE_SECONDS)
+    return value
+
+
 def _cache_key(kind: str, user) -> str:
     who = getattr(user, "pk", None) if user is not None and getattr(user, "is_authenticated", False) else "anon"
     return f"visibility:{kind}:{who}:{_generation()}"

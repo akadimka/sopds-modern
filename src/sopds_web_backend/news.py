@@ -25,6 +25,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from fb2parser_core.telegram_notify import DIGEST_DETAIL_MAX as DETAIL_MAX
+from opds_catalog import visibility
 from opds_catalog.services.book_services import added_on
 
 MAIN_PAGE_ITEMS = 5
@@ -67,32 +68,43 @@ def _days(visible):
             .values("day").annotate(cnt=Count("id"), last=Max("registerdate")).order_by("-day"))
 
 
-def _feed(visible):
-    """Все новости без подробностей: закреплённые — первыми, дальше по времени."""
+def _feed(visible, user):
+    """Все новости без подробностей: закреплённые — первыми, дальше по времени.
+    Дни поступлений — из кэша видимости (visibility.cached): группировка всех
+    видимых книг по дням была заметной частью каждой главной страницы;
+    новости суперпользователя — всегда из базы."""
     from .models import News
 
     posts = [SimpleNamespace(kind="post", when=n.created, news=n, pinned=n.pinned)
              for n in News.objects.filter(hidden=False)]
+    rows = visibility.cached("news_days", user, lambda: list(_days(visible)))
     days = [SimpleNamespace(kind="books", when=d["last"], day=d["day"], total=d["cnt"], pinned=False)
-            for d in _days(visible)]
+            for d in rows]
     entries = sorted(posts + days, key=lambda e: e.when, reverse=True)
     return [e for e in entries if e.pinned] + [e for e in entries if not e.pinned]
 
 
-def _expand(entries, visible):
-    """Подробности поступлений — только для показываемых новостей."""
+def _day_details(day, total, visible) -> dict:
+    books = visible.filter(added_on(day))
+    if total > DETAIL_MAX:
+        return {"genres": [SimpleNamespace(name=g.name, cnt=g.cnt, url=day_books_url(day, g.name) if g.name else "")
+                           for g in genres_by_folder(books, keep_root=True)]}
+    return {"books": [SimpleNamespace(id=b.id, title=b.display_title, genre=genre_folder(b.path),
+                                      url=f"{reverse('web:searchbooks')}?{urlencode({'searchtype': 'i', 'searchterms': b.id})}")
+                      for b in books.order_by("search_title").only("id", "filename", "title", "path")]}
+
+
+def _expand(entries, visible, user):
+    """Подробности поступлений — только для показываемых новостей (кэш
+    видимости, как у дней)."""
     for e in entries:
         if e.kind != "books":
             continue
-        books = visible.filter(added_on(e.day))
         e.all_url = day_books_url(e.day)
-        if e.total > DETAIL_MAX:
-            e.genres = [SimpleNamespace(name=g.name, cnt=g.cnt, url=day_books_url(e.day, g.name) if g.name else "")
-                        for g in genres_by_folder(books, keep_root=True)]
-        else:
-            e.books = [SimpleNamespace(id=b.id, title=b.display_title, genre=genre_folder(b.path),
-                                       url=f"{reverse('web:searchbooks')}?{urlencode({'searchtype': 'i', 'searchterms': b.id})}")
-                       for b in books.order_by("search_title").only("id", "filename", "title", "path")]
+        details = visibility.cached(f"news_day:{e.day.isoformat()}:{e.total}", user,
+                                    lambda e=e: _day_details(e.day, e.total, visible))
+        for name, value in details.items():
+            setattr(e, name, value)
     return entries
 
 
@@ -110,14 +122,14 @@ def _mark_new(entries, user):
 
 
 def main_page_news(user, visible) -> list:
-    entries = _expand(_feed(visible)[:MAIN_PAGE_ITEMS], visible)
+    entries = _expand(_feed(visible, user)[:MAIN_PAGE_ITEMS], visible, user)
     _mark_new(entries, user)
     return entries
 
 
 def news_page(user, visible, page_number):
-    page = Paginator(_feed(visible), PAGE_SIZE).get_page(page_number)
-    _expand(page.object_list, visible)
+    page = Paginator(_feed(visible, user), PAGE_SIZE).get_page(page_number)
+    _expand(page.object_list, visible, user)
     _mark_new(page.object_list, user)
     return page
 
