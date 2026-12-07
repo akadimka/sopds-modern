@@ -4023,7 +4023,16 @@ class FB2CompilerService:
                 if hashes[id(book_a)] == hashes[id(book_b)]:
                     ratio = 1.0
                 else:
-                    ratio = SequenceMatcher(None, text_a, text_b).ratio()
+                    # real_quick_ratio() и quick_ratio() — верхние оценки
+                    # ratio(): ниже порога — и ratio() ниже, считать его не
+                    # нужно (на авторе с 278 файлами отсекает ~половину пар;
+                    # ratio — основное время поиска групп).
+                    matcher = SequenceMatcher(None, text_a, text_b)
+                    if (matcher.real_quick_ratio() < similarity_threshold
+                            or matcher.quick_ratio() < similarity_threshold):
+                        ratio = 0.0
+                    else:
+                        ratio = matcher.ratio()
                 if ratio < similarity_threshold:
                     # Баг №138: «Сармат. Кофе на крови» (2004) и «Сармат.
                     # Группа первая, резус положительный» (2010) — одна книга
