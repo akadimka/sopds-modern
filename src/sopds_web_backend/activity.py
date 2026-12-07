@@ -183,6 +183,7 @@ DETAIL_TEXTS = {
     "decision": {
         "delete": _lazy("the incoming book deleted"),
         "move": _lazy("the incoming book moved into the library"),
+        "replace": _lazy("the library book replaced with the incoming one"),
     },
     "trigger": {
         "schedule_run": _lazy("schedule"),

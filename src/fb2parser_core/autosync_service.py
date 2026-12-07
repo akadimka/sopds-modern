@@ -529,7 +529,7 @@ class AutosyncService:
         return rows
 
     def _assign_and_sync(self, root: Path, by_genre: Dict[str, List[str]], hold: set, batches: set,
-                         decided_by: str, progress) -> tuple:
+                         decided_by: str, progress, replace: Optional[Dict[str, str]] = None) -> tuple:
         """Жанр в файлы → обычная синхронизация порций → автокомпиляция.
 
         Файлы — пути относительно root (как record.file_path у regen); hold —
@@ -553,6 +553,7 @@ class AutosyncService:
             sync = SynchronizationService(self.config_path)
         sync.last_scan_path = root
         sync.memory = self.memory           # дубли по тексту (docs/text-duplicates-design.md)
+        sync.replace_library = dict(replace or {})   # «заменить книгу библиотеки» во «Входящих»
         # Папки авторов, ждущие автокомпиляции, — на диске: если процесс до
         # компиляции не доживёт, её доделает следующий прогон (баг №150).
         pending = PendingCompile.beside(self.lock_path)
@@ -589,7 +590,7 @@ class AutosyncService:
         """Строки журнала: судьба каждой книги после синхронизации."""
         result.notes = {k: stats.get(k) or [] for k in ("reconciliation_notes", "genre_conflict_notes",
                                                          "unknown_genre_notes", "text_duplicate_notes",
-                                                         "library_inside_notes")}
+                                                         "library_inside_notes", "replaced_library_notes")}
         moved = {m["source"]: m for m in stats.get("moved_books") or []}
         rows = []
         for item in items:
@@ -654,8 +655,13 @@ class AutosyncService:
         for key, unit in units.items():
             unit.files.sort()
             unit.codes = [c for c, _n in codes_seen[key].most_common()]
-            if unit.blocker == "sync_kept":
-                unit.reconcile = [reconcile[_slash(f)] for f in unit.files if _slash(f) in reconcile]
+            # Сверка — при любой причине, пока книга библиотеки на месте: после
+            # решения человека следующий автозапуск оценивает книгу заново
+            # («не на что опереться») и до синхронизации её не доводит — без
+            # этого сравнение и кнопки снова пропадали (2026-12-07,
+            # «Одиночество в Сети»). Конфликт виден и до выбора жанра.
+            unit.reconcile = [reconcile[_slash(f)] for f in unit.files
+                              if _slash(f) in reconcile and self._library_book(reconcile[_slash(f)]).exists()]
             batches.setdefault(unit.batch, InboxBatch(unit.batch)).units.append(unit)
         for b in batches.values():
             b.units.sort(key=lambda u: (-len(u.files), u.author, u.series))
@@ -695,6 +701,14 @@ class AutosyncService:
             return None
         return path
 
+    def _library_book(self, note: Dict[str, Any]) -> Path:
+        """Книга библиотеки из заметки сверки (запись БД — путь до сжатия)."""
+        library = Path(self.settings.get_library_path() or "")
+        path = library / _slash(note.get("existing_file_path") or "")
+        if not path.exists() and path.suffix.lower() == ".fb2":
+            path = path.with_name(path.name + ".zip")
+        return path
+
     def reconcile_info(self, rel: str, genre: str = "") -> Optional[Dict[str, Any]]:
         """Сравнение книги на «сверке автора» с книгой библиотеки — что
         показать человеку до решения. None — заметки нет или файла уже нет."""
@@ -705,9 +719,7 @@ class AutosyncService:
         if note is None or incoming is None:
             return None
         library = Path(self.settings.get_library_path() or "")
-        lib_path = library / _slash(note.get("existing_file_path") or "")
-        if not lib_path.exists() and lib_path.suffix.lower() == ".fb2":
-            lib_path = lib_path.with_name(lib_path.name + ".zip")   # в БД — путь до сжатия
+        lib_path = self._library_book(note)
         info: Dict[str, Any] = {
             "file": rel, "batch": Path(_slash(rel)).parts[0], "note": note,
             "incoming": {"path": _slash(rel), "author": note.get("incoming_author") or ""},
@@ -761,6 +773,19 @@ class AutosyncService:
         _add_to_reconciliation_skip_set(note["incoming_file_path"])
         return True
 
+    def reconcile_replacement(self, rel: str) -> Optional[Dict[str, str]]:
+        """«Заменить книгу библиотеки пришедшей»: {путь входящей, как у
+        синхронизации: путь книги в библиотеке} для decide(replace=...).
+        None — книги на сверке нет или книги библиотеки уже нет."""
+        note = self.journal.reconciliation_notes().get(_slash(rel))
+        if note is None or self._watch_file(rel) is None:
+            return None
+        old = self._library_book(note)
+        if not old.exists():
+            return None
+        library = Path(self.settings.get_library_path() or "")
+        return {note["incoming_file_path"]: _slash(os.path.relpath(old, library))}
+
     def decide_all(self, batch: str, genre: str,
                    progress: Optional[Callable[[str], None]] = None) -> RunResult:
         """Один жанр всей порции (кнопка в Telegram, «Применить ко всем»)."""
@@ -771,7 +796,8 @@ class AutosyncService:
 
     def decide(self, batch: str, choices: Dict[str, str],
                progress: Optional[Callable[[str], None]] = None,
-               only: Optional[Iterable[str]] = None) -> RunResult:
+               only: Optional[Iterable[str]] = None,
+               replace: Optional[Dict[str, str]] = None) -> RunResult:
         """Решения человека по порции из «Входящих»: {id единицы: жанр}.
         Выбранные единицы получают жанр и синхронизируются; остальные книги
         порции остаются на месте. only — только эти книги единиц (кнопка
@@ -810,7 +836,8 @@ class AutosyncService:
                     # (индекс строится в фоне — относительно того, что в нём есть)
                     self.memory.refresh_for_sync(library, progress=_index_progress(progress))
                 known = self.memory.known_series_and_authors()
-                stats, failed = self._assign_and_sync(root, by_genre, hold, {str(batch_dir)}, "user", progress)
+                stats, failed = self._assign_and_sync(root, by_genre, hold, {str(batch_dir)}, "user", progress,
+                                                      replace=replace)
                 rows = self._outcome_rows(root, items, stats, failed, result)
                 result.details = run_details(known, stats, rows)
                 self.journal.add_books(result.run_id, rows)

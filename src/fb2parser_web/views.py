@@ -4091,7 +4091,7 @@ def inbox(request):
     ))
 
 
-def _run_inbox_thread(kind, batch=None, choices=None, only=None):
+def _run_inbox_thread(kind, batch=None, choices=None, only=None, replace=None):
     from django import db
 
     from .fb2parser_bridge import get_autosync_service
@@ -4105,7 +4105,7 @@ def _run_inbox_thread(kind, batch=None, choices=None, only=None):
 
         svc = get_autosync_service()
         res = (svc.run(progress=progress) if kind == "run"
-               else svc.decide(batch, choices or {}, progress=progress, only=only))
+               else svc.decide(batch, choices or {}, progress=progress, only=only, replace=replace))
         inbox_job.update(done=True, running=False, status=res.status, error=res.error, mode=res.mode,
                          moved=len(res.moved), pending=res.pending, kept=res.kept, removed=res.removed)
     except Exception as exc:
@@ -4161,7 +4161,7 @@ def _reconcile_unit(svc, rel):
     want = rel.replace("\\", "/")
     for b in svc.inbox():
         for u in b.units:
-            for f in u.files if u.blocker == "sync_kept" else ():
+            for f in u.files if u.reconcile else ():
                 if f.replace("\\", "/") == want:
                     return b, u, f
     return None, None, None
@@ -4188,7 +4188,7 @@ def inbox_reconcile(request):
         })
 
     action = request.POST.get("action", "")
-    if action not in ("delete", "move"):
+    if action not in ("delete", "move", "replace"):
         from django.http import HttpResponseBadRequest
         return HttpResponseBadRequest("unknown action")
     state = inbox_job.get()
@@ -4203,15 +4203,17 @@ def inbox_reconcile(request):
                       {"result": "deleted" if ok else "gone", "file": rel})
     batch, unit, source = _reconcile_unit(svc, rel)
     genre = unit.genre if unit else ""
-    if unit is None or not genre or not svc.reconcile_allow_move(rel):
+    replace = svc.reconcile_replacement(rel) if action == "replace" and unit and genre else None
+    if unit is None or not genre or (action == "replace" and not replace) or (
+            action == "move" and not svc.reconcile_allow_move(rel)):
         return _render_job("fb2parser/inbox_status.html", {
             "done": True, "status": "error",
             "error": _("This book is no longer waiting for an author check.") if unit is None or genre
             else _("The book has no genre: choose one in the row and synchronize the batch.")}, slot=slot)
     if not inbox_job.try_start(kind="decide", batch=batch.name, current=rel):
         return _render_job("fb2parser/inbox_status.html", {"done": True, "status": "busy"}, slot=slot)
-    activity.record(request, "inbox_reconciled", decision="move", book=os.path.basename(rel), genre=genre)
-    threading.Thread(target=_run_inbox_thread, args=("decide", batch.name, {unit.uid: genre}, [source]),
+    activity.record(request, "inbox_reconciled", decision=action, book=os.path.basename(rel), genre=genre)
+    threading.Thread(target=_run_inbox_thread, args=("decide", batch.name, {unit.uid: genre}, [source], replace),
                      daemon=True).start()
     return _render_inbox_status(inbox_job.get(), slot)
 

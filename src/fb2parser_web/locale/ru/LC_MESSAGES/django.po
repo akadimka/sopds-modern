@@ -2427,10 +2427,6 @@ msgid "Move the incoming book into the library (%(target)s)? The library book %(
 msgstr "Перенести пришедшую книгу в библиотеку (%(target)s)? Книгу библиотеки %(lib)s сейчас кто-то читает, поэтому она останется: в библиотеке будут обе."
 
 #, python-format
-msgid "Replace the library book with the incoming one? The incoming book is moved into the library (%(target)s); the library book %(lib)s is deleted as included in it, its owners are transferred to the new book."
-msgstr "Заменить книгу библиотеки пришедшей? Пришедшая книга переносится в библиотеку (%(target)s), книга библиотеки %(lib)s удаляется как вошедшая в неё, её владельцы переходят к новой книге."
-
-#, python-format
 msgid "Move the incoming book into the library as a separate book (%(target)s)? The library book %(lib)s stays: they are different books."
 msgstr "Перенести пришедшую книгу в библиотеку отдельной книгой (%(target)s)? Книга библиотеки %(lib)s останется: это разные книги."
 
@@ -2449,9 +2445,6 @@ msgstr "папка автора уже есть"
 
 msgid "a new author folder"
 msgstr "новая папка автора"
-
-msgid "Moving it is pointless: the synchronization would delete it as a duplicate."
-msgstr "Переносить бессмысленно: синхронизация удалит её как дубль."
 
 msgid "To decide later, just leave the book: it stays in the watch folder."
 msgstr "Чтобы решить позже, просто оставьте книгу: она останется в папке наблюдения."
@@ -2479,12 +2472,6 @@ msgstr "Что сделать: удалить пришедшую — в библ
 msgid "What to do: delete the incoming book — the library already has a fuller edition. Move it only if you want to keep both editions."
 msgstr "Что сделать: удалить пришедшую — в библиотеке уже есть более полное издание. Переносить — только если нужны оба издания."
 
-msgid "What to do: move the incoming edition as a separate book — it is fuller; the library edition stays, delete it later by hand if it is not needed. If the incoming one is not needed, delete it."
-msgstr "Что сделать: перенести пришедшее издание отдельной книгой — оно полнее; библиотечное останется, его можно удалить потом вручную. Если пришедшее не нужно — удалить его."
-
-msgid "What to do: the library book is being read by someone, so it is not replaced automatically — move the incoming book as a separate one."
-msgstr "Что сделать: библиотечную книгу сейчас кто-то читает, поэтому она не заменяется сама — перенесите пришедшую отдельной книгой."
-
 msgid "What to do: move the incoming book as a separate book — it is a different text (another translation or another work with the same title)."
 msgstr "Что сделать: перенести пришедшую отдельной книгой — это другой текст (другой перевод или другое произведение с тем же названием)."
 
@@ -2495,3 +2482,22 @@ msgstr "Внимание: в библиотеке этот автор запис
 #, python-format
 msgid "Move the incoming edition into the library as a separate book (%(target)s)? The library edition %(lib)s stays: the library will have both editions."
 msgstr "Перенести пришедшее издание в библиотеку отдельной книгой (%(target)s)? Библиотечное издание %(lib)s останется: в библиотеке будут оба издания."
+
+msgid "What to do: replace the library edition with the incoming one — it is fuller. To keep both editions, move it as a separate book."
+msgstr "Что сделать: заменить библиотечное издание пришедшим — оно полнее. Чтобы оставить оба издания — перенести отдельной книгой."
+
+msgid "What to do: replace the library book with the incoming one — it contains it. The library book is being read by someone, so this is not done automatically."
+msgstr "Что сделать: заменить библиотечную книгу пришедшей — та целиком в ней. Библиотечную сейчас кто-то читает, поэтому сама она не заменяется."
+
+#, python-format
+msgid "Replace the library book %(lib)s with the incoming one? The incoming book is moved into the library (%(target)s); the library book is deleted, its owners and reviews go to the new book."
+msgstr "Заменить книгу библиотеки %(lib)s пришедшей? Пришедшая переносится в библиотеку (%(target)s), книга библиотеки удаляется, её владельцы и отзывы переходят к новой."
+
+msgid "Someone is reading the library book: their reading place in it will be lost."
+msgstr "Библиотечную книгу сейчас кто-то читает: место чтения в ней пропадёт."
+
+msgid "Note: the comparison shows these are different texts."
+msgstr "Внимание: по сравнению это разные тексты."
+
+msgid "Moving it as a separate book is pointless: the synchronization would delete it as a duplicate."
+msgstr "Переносить отдельной книгой бессмысленно: синхронизация удалит её как дубль."

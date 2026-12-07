@@ -2692,6 +2692,9 @@ msgstr "Решение"
 msgid "Book"
 msgstr "Книга"
 
+msgid "the library book replaced with the incoming one"
+msgstr "книга библиотеки заменена пришедшей"
+
 #~ msgid "Search books by author"
 #~ msgstr "Поиск книг по автору"
 

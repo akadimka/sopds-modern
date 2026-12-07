@@ -210,6 +210,11 @@ class SynchronizationService:
         # название, текста больше) — им положено заменить книгу библиотеки,
         # проверка по тексту их не трогает.
         self._fuller_paths: set = set()
+        # Решение человека «заменить книгу библиотеки пришедшей» («Входящие»,
+        # сверка автора): входящий путь → путь книги в библиотеке. Такая
+        # входящая не держится на сверке и не проверяется по тексту; после
+        # переноса книга библиотеки удаляется, владельцы и отзывы переходят.
+        self.replace_library: Dict[str, str] = {}
         
         # Statistics tracking
         # Смешанные значения (счётчики, списки заметок, множества путей).
@@ -559,6 +564,10 @@ class SynchronizationService:
 
             self._update_database(moved_records, _finishing)
 
+            # Step 5a: замены книг библиотеки, решённые человеком.
+            self.stats['replaced_library_notes'] = self._replace_library_books(
+                [(_source_of[id(r)], r) for r in moved_records if id(r) in _source_of])
+
             # Step 5b: книги библиотеки, которые целиком вошли в новые
             # (docs/text-duplicates-design.md, решение пользователя 2026-12-02).
             self.stats['library_inside_notes'] = self._drop_library_books_inside_new(moved_records, _finishing)
@@ -808,6 +817,7 @@ class SynchronizationService:
         unknown_genre_notes: List[Dict] = []
         self.stats['unknown_genre_notes'] = unknown_genre_notes
         _reconciliation_skip = _load_reconciliation_skip_set()
+        _replace_library = getattr(self, 'replace_library', None) or {}
 
         # Check database for existing entries
         existing_entries = self._get_existing_entries()
@@ -962,7 +972,7 @@ class SynchronizationService:
             # тоже неверно — библиотека задвоится. Не решаем автоматически
             # (см. docs/quality-roadmap.md) — оставляем файл нетронутым в
             # исходной папке и сообщаем, что нужна ручная сверка.
-            if record.file_path in _reconciliation_skip:
+            if record.file_path in _reconciliation_skip or record.file_path in _replace_library:
                 # Пользователь уже разобрал этот конкретный конфликт раньше
                 # (см. sync_reconciliation_resolve, действие "Пропустить") —
                 # не поднимаем его снова, файл идёт обычным новым путём
@@ -1149,7 +1159,8 @@ class SynchronizationService:
         reconcile = {n['incoming_file_path']: n for n in (reconciliation_notes or ())}
         todo = [rec for rec in records
                 if (rec.file_path in folder_structure or rec.file_path in reconcile)
-                and rec.file_path not in hold and rec.file_path not in fuller]
+                and rec.file_path not in hold and rec.file_path not in fuller
+                and rec.file_path not in (getattr(self, 'replace_library', None) or {})]
         candidates = []
         for rec, (_ev, tp) in zip(todo, read_many(self.last_scan_path, [rec.file_path for rec in todo])):
             if tp is None:
@@ -1213,6 +1224,56 @@ class SynchronizationService:
             'share': round(share * 100),
             'deleted': deleted,
         })
+
+    def _replace_library_books(self, moved: List[Tuple[str, Any]]) -> List[Dict]:
+        """Удалить книги библиотеки, которые человек решил заменить
+        пришедшими (replace_library): владельцы и отзывы — новой книге,
+        запись БД и опустевшие папки — убрать. Заметки: path, into, removed,
+        reason ('' / 'missing' / 'error')."""
+        replace = getattr(self, 'replace_library', None) or {}
+        notes: List[Dict] = []
+        conn = None
+        for source, rec in moved:
+            old_rel = replace.get(source)
+            if not old_rel:
+                continue
+            old_rel = Path(old_rel.replace('\\', '/')).as_posix()
+            new_rel = Path(rec.file_path).as_posix()
+            note = {'path': old_rel, 'into': new_rel, 'removed': False, 'reason': ''}
+            notes.append(note)
+            old_file = self.library_path / old_rel
+            if old_rel == new_rel:
+                continue                      # новая легла на место старой (замена при совпадении имени)
+            if not long_path(old_file).exists():
+                note['reason'] = 'missing'
+                continue
+            try:
+                os.unlink(long_path(str(old_file)))
+            except OSError as e:
+                note['reason'] = 'error'
+                self.stats['errors'] += 1
+                self._log(f"  ✗ Не удалось удалить заменяемую {old_rel}: {e}")
+                continue
+            ownership_hooks.merge([old_file], self.library_path / new_rel)
+            if conn is None and self.db_path.exists():
+                conn = sqlite3.connect(str(self.db_path))
+            if conn is not None:
+                conn.execute("DELETE FROM books WHERE file_path IN (?, ?, ?, ?)",
+                             (old_rel, old_rel.replace('/', os.sep),
+                              old_rel.removesuffix('.zip'), old_rel.removesuffix('.zip').replace('/', os.sep)))
+            note['removed'] = True
+            self._log(f"  ⇄ ЗАМЕНЕНА ПО РЕШЕНИЮ ЧЕЛОВЕКА: {old_rel} → {new_rel}")
+            folder = old_file.parent
+            while folder != self.library_path and folder.parent != self.library_path:
+                try:
+                    folder.rmdir()
+                except OSError:
+                    break
+                folder = folder.parent
+        if conn is not None:
+            conn.commit()
+            conn.close()
+        return notes
 
     def _drop_library_books_inside_new(self, moved_records: List,
                                        progress_callback: Optional[Callable] = None) -> List[Dict]:

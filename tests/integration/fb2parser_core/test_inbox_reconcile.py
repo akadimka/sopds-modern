@@ -253,3 +253,84 @@ def test_partly_matching_text_is_another_edition(tmp_path, monkeypatch):
     assert info["verdict"] == RECONCILE_EDITION
     assert 50 <= info["incoming_in_library"] < 90 and 50 <= info["library_in_incoming"] < 90
     assert info["library_fuller"] is True
+
+
+def test_author_check_survives_a_later_automatic_run(tmp_path, monkeypatch):
+    """После решения следующий автозапуск снова оценивает книгу («не на что
+    опереться») и до синхронизации не доводит — сверка и кнопки всё равно
+    видны (2026-12-07, «Одиночество в Сети» Вишневского)."""
+    svc, lib, watch, library_book, incoming = _setup(tmp_path, monkeypatch, [("Второй", range(400))],
+                                                     confidence=1.01)
+    unit = svc.inbox()[0].units[0]
+    svc.decide(unit.batch, {unit.uid: "Фантастика"})
+    os.utime(incoming, (OLD, OLD))                     # жанр записан — файл «затих»
+
+    svc.run()
+
+    after = [u for b in svc.inbox() for u in b.units]
+    assert len(after) == 1 and after[0].blocker != "sync_kept"
+    assert after[0].reconcile and after[0].reconcile[0]["existing_author"] == "Иванов Иван"
+
+    library_book.unlink()                              # книги библиотеки больше нет — и сверки нет
+    assert not [u for b in svc.inbox() for u in b.units if u.reconcile]
+
+
+def test_replace_puts_the_incoming_book_in_place_of_the_library_one(tmp_path, monkeypatch):
+    """«Заменить библиотечную пришедшей» — при любом выводе сравнения: пришедшая
+    переносится, книга библиотеки удаляется, владельцы и отзывы — новой
+    (2026-12-07, решение пользователя)."""
+    from fb2parser_core import ownership_hooks
+    merged = []
+    monkeypatch.setattr(ownership_hooks, "merge", lambda sources, target, keep_sources=False:
+                        merged.append(([str(s) for s in sources], str(target))))
+    svc, lib, watch, library_book, incoming = _setup(tmp_path, monkeypatch, [("Второй", range(400))])
+    unit = _reconcile_unit(svc)
+    rel = unit.files[0]
+    assert svc.reconcile_info(rel)["verdict"] == RECONCILE_DIFFERENT     # и для разных текстов
+
+    replace = svc.reconcile_replacement(rel)
+    assert replace == {rel: "Фантастика/Иванов Иван/Звезды/Иванов Иван - Звезды 1.fb2"}
+    result = svc.decide(unit.batch, {unit.uid: unit.genre}, only=[rel], replace=replace)
+
+    assert result.status == "done", result.error
+    assert not incoming.exists() and not library_book.exists()
+    new = lib / result.moved[0]["library_path"]
+    assert new.exists()
+    assert merged == [([str(library_book)], str(new))]
+    with sqlite3.connect(tmp_path / "sync_cache.db") as conn:
+        assert not conn.execute("SELECT 1 FROM books WHERE file_path LIKE '%Иванов Иван - Звезды 1.fb2'").fetchall()
+    notes = svc.journal.last_run()["summary"]
+    assert '"replaced_library_notes"' in notes and '"removed": true' in notes
+
+
+@pytest.mark.django_db
+def test_replace_view_and_panel(tmp_path, monkeypatch, client, settings):
+    from django.contrib.auth.models import User
+    from django.urls import reverse
+
+    import fb2parser_web.fb2parser_bridge as bridge
+    import fb2parser_web.views as views
+    from sopds_web_backend.models import ActivityEvent
+
+    svc, lib, watch, library_book, incoming = _setup(tmp_path, monkeypatch, [("Второй", range(400))])
+    monkeypatch.setattr(bridge, "get_autosync_service", lambda: svc)
+    views.inbox_job.reset()
+    client.force_login(User.objects.create_superuser("staff", password="Kx7#vQ2!mLp9"))
+    rel = _reconcile_unit(svc).files[0]
+
+    panel = client.get(reverse("fb2parser:inbox_reconcile"), {"file": rel, "slot": "1"}).content.decode("utf-8")
+    assert '"action": "replace"' in panel and '"action": "move"' in panel
+    assert "different texts" in panel                       # в окне подтверждения — предупреждение
+
+    class _SyncThread:
+        def __init__(self, target, args=(), daemon=None):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+
+    monkeypatch.setattr(views, "threading", SimpleNamespace(Thread=_SyncThread))
+    client.post(reverse("fb2parser:inbox_reconcile"), {"action": "replace", "file": rel, "slot": "1"})
+    assert not incoming.exists() and not library_book.exists()
+    assert views.inbox_job.get()["moved"] == 1
+    assert ActivityEvent.objects.get(action="inbox_reconciled").details["decision"] == "replace"

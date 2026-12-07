@@ -39,8 +39,8 @@
     <div style="margin-bottom:0.4rem;">
         {% if info.verdict == "same" or info.verdict == "incoming_inside" %}{% trans "What to do: delete the incoming book — the library already has it." %}
         {% elif info.verdict == "edition" and info.library_fuller %}{% trans "What to do: delete the incoming book — the library already has a fuller edition. Move it only if you want to keep both editions." %}
-        {% elif info.verdict == "edition" %}{% trans "What to do: move the incoming edition as a separate book — it is fuller; the library edition stays, delete it later by hand if it is not needed. If the incoming one is not needed, delete it." %}
-        {% elif info.verdict == "library_inside" %}{% trans "What to do: the library book is being read by someone, so it is not replaced automatically — move the incoming book as a separate one." %}
+        {% elif info.verdict == "edition" %}{% trans "What to do: replace the library edition with the incoming one — it is fuller. To keep both editions, move it as a separate book." %}
+        {% elif info.verdict == "library_inside" %}{% trans "What to do: replace the library book with the incoming one — it contains it. The library book is being read by someone, so this is not done automatically." %}
         {% else %}{% trans "What to do: move the incoming book as a separate book — it is a different text (another translation or another work with the same title)." %}{% endif %}
         {% if info.note.incoming_author != info.library.author and not info.target_author_exists %}
             <div style="color:#e67e22;">{% blocktrans with lib_author=info.library.author author=info.note.incoming_author %}Note: in the library this author is spelled «{{ lib_author }}»; the moved book will get a new folder «{{ author }}». If it is the same person, merge the spellings in «Series duplicates» afterwards.{% endblocktrans %}</div>
@@ -58,33 +58,39 @@
         🗑️ {% trans "Delete the incoming book" %}
     </button>
 
-    {% if info.verdict == "different" or info.verdict == "library_inside" or info.verdict == "edition" %}
-        {% if not genre %}
-            <span style="color:var(--text-muted);">{% trans "The book has no genre: choose one in the row and synchronize the batch." %}</span>
-        {% else %}
-        {% if info.verdict == "library_inside" %}
-            {% if info.library.in_use %}
+    {% if not genre %}
+        <span style="color:var(--text-muted);">{% trans "The book has no genre: choose one in the row and synchronize the batch." %}</span>
+    {% else %}
+        {% if info.library.exists %}
+            {% blocktrans asvar confirm_replace with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Replace the library book {{ lib }} with the incoming one? The incoming book is moved into the library ({{ target }}); the library book is deleted, its owners and reviews go to the new book.{% endblocktrans %}
+            {% if info.library.in_use %}{% trans "Someone is reading the library book: their reading place in it will be lost." as confirm_in_use %}{% endif %}
+            {% if info.verdict == "different" %}{% trans "Note: the comparison shows these are different texts." as confirm_different %}{% endif %}
+            <button type="button" class="button warning tiny" style="margin:0 0.3rem 0 0;"
+                    hx-post="{% url 'fb2parser:inbox_reconcile' %}" hx-vals='{"action": "replace", "file": "{{ file|escapejs }}", "slot": "{{ slot }}"}'
+                    hx-target="#inbox-status-{{ slot }}" hx-swap="outerHTML" hx-confirm="{{ confirm_replace }}{% if confirm_in_use %} {{ confirm_in_use }}{% endif %}{% if confirm_different %} {{ confirm_different }}{% endif %}">
+                ⇄ {% trans "Replace the library book with the incoming one" %}
+            </button>
+        {% endif %}
+        {% if info.verdict == "different" or info.verdict == "library_inside" or info.verdict == "edition" %}
+            {% if info.verdict == "edition" %}
+                {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Move the incoming edition into the library as a separate book ({{ target }})? The library edition {{ lib }} stays: the library will have both editions.{% endblocktrans %}
+            {% elif info.verdict == "library_inside" %}
                 {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Move the incoming book into the library ({{ target }})? The library book {{ lib }} is being read by someone, so it stays: the library will have both.{% endblocktrans %}
             {% else %}
-                {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Replace the library book with the incoming one? The incoming book is moved into the library ({{ target }}); the library book {{ lib }} is deleted as included in it, its owners are transferred to the new book.{% endblocktrans %}
+                {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Move the incoming book into the library as a separate book ({{ target }})? The library book {{ lib }} stays: they are different books.{% endblocktrans %}
             {% endif %}
-        {% elif info.verdict == "edition" %}
-            {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Move the incoming edition into the library as a separate book ({{ target }})? The library edition {{ lib }} stays: the library will have both editions.{% endblocktrans %}
+            <button type="button" class="button tiny" style="margin:0 0.3rem 0 0;"
+                    hx-post="{% url 'fb2parser:inbox_reconcile' %}" hx-vals='{"action": "move", "file": "{{ file|escapejs }}", "slot": "{{ slot }}"}'
+                    hx-target="#inbox-status-{{ slot }}" hx-swap="outerHTML" hx-confirm="{{ confirm_move }}">
+                ➜ {% trans "Move as a separate book" %}
+            </button>
         {% else %}
-            {% blocktrans asvar confirm_move with target=genre|add:"/"|add:info.note.incoming_author lib=info.library.path %}Move the incoming book into the library as a separate book ({{ target }})? The library book {{ lib }} stays: they are different books.{% endblocktrans %}
+            <div style="color:var(--text-muted); margin-top:0.3rem;">{% trans "Moving it as a separate book is pointless: the synchronization would delete it as a duplicate." %}</div>
         {% endif %}
-        <button type="button" class="button tiny" style="margin:0 0.3rem 0 0;"
-                hx-post="{% url 'fb2parser:inbox_reconcile' %}" hx-vals='{"action": "move", "file": "{{ file|escapejs }}", "slot": "{{ slot }}"}'
-                hx-target="#inbox-status-{{ slot }}" hx-swap="outerHTML" hx-confirm="{{ confirm_move }}">
-            {% if info.verdict == "library_inside" and not info.library.in_use %}⇄ {% trans "Replace the library book with the incoming one" %}{% else %}➜ {% trans "Move as a separate book" %}{% endif %}
-        </button>
         <div style="color:var(--text-muted); margin-top:0.3rem;">
             {% blocktrans with target=genre|add:"/"|add:info.note.incoming_author %}Destination: {{ target }}{% endblocktrans %}{% if info.note.series %} / {{ info.note.series }}{% endif %}
             {% if info.target_author_exists %}— {% trans "the author's folder already exists" %}{% else %}— {% trans "a new author folder" %}{% endif %}
         </div>
-        {% endif %}
-    {% else %}
-        <span style="color:var(--text-muted);">{% trans "Moving it is pointless: the synchronization would delete it as a duplicate." %}</span>
     {% endif %}
     <div style="color:var(--text-muted); margin-top:0.3rem;">{% trans "To decide later, just leave the book: it stays in the watch folder." %}</div>
 {% endif %}
